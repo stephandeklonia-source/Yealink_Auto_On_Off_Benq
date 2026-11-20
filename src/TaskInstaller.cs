@@ -20,17 +20,30 @@ namespace BenQPower
 
         public static int Install(string userId, string configPath)
         {
-            string exe = Process.GetCurrentProcess().MainModule.FileName;
+            return Install(Process.GetCurrentProcess().MainModule.FileName, userId, configPath);
+        }
+
+        /// <summary>
+        /// Registers the task for <paramref name="exe"/>. A null
+        /// <paramref name="configPath"/> means the task runs without --config,
+        /// so BenQPower.exe uses the config.json next to itself.
+        /// </summary>
+        public static int Install(string exe, string userId, string configPath)
+        {
             if (string.IsNullOrEmpty(userId))
                 userId = WindowsIdentity.GetCurrent().Name;
+            bool asSystem = IsSystemAccount(userId);
+            if (asSystem) userId = "SYSTEM";
 
             string arguments = string.IsNullOrEmpty(configPath)
                 ? ""
                 : "--config \"" + Path.GetFullPath(configPath) + "\"";
 
-            EnsureLogDirectoryWritable(configPath);
+            EnsureLogDirectoryWritable(string.IsNullOrEmpty(configPath)
+                ? Path.Combine(Path.GetDirectoryName(exe), "config.json")
+                : configPath);
 
-            string xml = BuildTaskXml(exe, arguments, Path.GetDirectoryName(exe), userId);
+            string xml = BuildTaskXml(exe, arguments, Path.GetDirectoryName(exe), userId, asSystem);
             string xmlPath = Path.Combine(Path.GetTempPath(), "BenQPower-task.xml");
             // schtasks expects UTF-16 for XML task definitions.
             File.WriteAllText(xmlPath, xml, Encoding.Unicode);
@@ -41,7 +54,8 @@ namespace BenQPower
 
             if (rc == 0)
             {
-                Logger.Info("Scheduled task installed. It starts at the next log on of " + userId
+                Logger.Info("Scheduled task installed. It starts "
+                    + (asSystem ? "at system startup as SYSTEM" : "at the next log on of " + userId)
                     + " (or run: schtasks /Run /TN " + TaskName + ").");
             }
             else
@@ -100,7 +114,15 @@ namespace BenQPower
             }
         }
 
-        private static string BuildTaskXml(string exe, string arguments, string workingDir, string userId)
+        /// <summary>"SYSTEM", "NT AUTHORITY\SYSTEM", "LocalSystem" or the SID S-1-5-18.</summary>
+        public static bool IsSystemAccount(string userId)
+        {
+            if (string.IsNullOrEmpty(userId)) return false;
+            string u = userId.Trim().ToUpperInvariant();
+            return u == "SYSTEM" || u == @"NT AUTHORITY\SYSTEM" || u == "LOCALSYSTEM" || u == "S-1-5-18";
+        }
+
+        private static string BuildTaskXml(string exe, string arguments, string workingDir, string userId, bool asSystem)
         {
             string u = SecurityElement.Escape(userId);
             StringBuilder sb = new StringBuilder();
@@ -110,17 +132,36 @@ namespace BenQPower
             sb.AppendLine("    <Description>Switches the BenQ display on/off together with the Windows console display state.</Description>");
             sb.AppendLine("  </RegistrationInfo>");
             sb.AppendLine("  <Triggers>");
-            sb.AppendLine("    <LogonTrigger>");
-            sb.AppendLine("      <Enabled>true</Enabled>");
-            sb.AppendLine("      <UserId>" + u + "</UserId>");
-            sb.AppendLine("      <Delay>PT15S</Delay>");
-            sb.AppendLine("    </LogonTrigger>");
+            if (asSystem)
+            {
+                // Runs in session 0, independent of who is logged on.
+                sb.AppendLine("    <BootTrigger>");
+                sb.AppendLine("      <Enabled>true</Enabled>");
+                sb.AppendLine("      <Delay>PT30S</Delay>");
+                sb.AppendLine("    </BootTrigger>");
+            }
+            else
+            {
+                sb.AppendLine("    <LogonTrigger>");
+                sb.AppendLine("      <Enabled>true</Enabled>");
+                sb.AppendLine("      <UserId>" + u + "</UserId>");
+                sb.AppendLine("      <Delay>PT15S</Delay>");
+                sb.AppendLine("    </LogonTrigger>");
+            }
             sb.AppendLine("  </Triggers>");
             sb.AppendLine("  <Principals>");
             sb.AppendLine("    <Principal id=\"Author\">");
-            sb.AppendLine("      <UserId>" + u + "</UserId>");
-            sb.AppendLine("      <LogonType>InteractiveToken</LogonType>");
-            sb.AppendLine("      <RunLevel>LeastPrivilege</RunLevel>");
+            if (asSystem)
+            {
+                sb.AppendLine("      <UserId>S-1-5-18</UserId>");
+                sb.AppendLine("      <RunLevel>HighestAvailable</RunLevel>");
+            }
+            else
+            {
+                sb.AppendLine("      <UserId>" + u + "</UserId>");
+                sb.AppendLine("      <LogonType>InteractiveToken</LogonType>");
+                sb.AppendLine("      <RunLevel>LeastPrivilege</RunLevel>");
+            }
             sb.AppendLine("    </Principal>");
             sb.AppendLine("  </Principals>");
             sb.AppendLine("  <Settings>");
@@ -158,7 +199,30 @@ namespace BenQPower
             return sb.ToString();
         }
 
+        /// <summary>True if the BenQPower task is registered.</summary>
+        public static bool IsInstalled()
+        {
+            return RunSchtasks("/Query /TN \"" + TaskName + "\"", false) == 0;
+        }
+
+        /// <summary>Stops a running instance of the task (ignored if not running).</summary>
+        public static void Stop()
+        {
+            RunSchtasks("/End /TN \"" + TaskName + "\"", false);
+        }
+
+        /// <summary>Starts the task now. Only works while the task user is logged on.</summary>
+        public static int Run()
+        {
+            return RunSchtasks("/Run /TN \"" + TaskName + "\"");
+        }
+
         private static int RunSchtasks(string args)
+        {
+            return RunSchtasks(args, true);
+        }
+
+        private static int RunSchtasks(string args, bool log)
         {
             ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", args);
             psi.UseShellExecute = false;
@@ -170,8 +234,8 @@ namespace BenQPower
                 string stdout = p.StandardOutput.ReadToEnd();
                 string stderr = p.StandardError.ReadToEnd();
                 p.WaitForExit();
-                if (stdout.Trim().Length > 0) Logger.Info("schtasks: " + stdout.Trim());
-                if (stderr.Trim().Length > 0) Logger.Warn("schtasks: " + stderr.Trim());
+                if (log && stdout.Trim().Length > 0) Logger.Info("schtasks: " + stdout.Trim());
+                if (log && stderr.Trim().Length > 0) Logger.Warn("schtasks: " + stderr.Trim());
                 return p.ExitCode;
             }
         }

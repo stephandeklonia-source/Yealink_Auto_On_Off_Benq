@@ -43,6 +43,7 @@ namespace BenQPower
                 else if (a == "--test") { mode = "test"; modeArg = i + 1 < args.Length ? args[++i].ToLowerInvariant() : null; }
                 else if (a == "--install") { mode = "install"; if (i + 1 < args.Length && !args[i + 1].StartsWith("--")) modeArg = args[++i]; }
                 else if (a == "--uninstall") { mode = "uninstall"; }
+                else if (a == "--maintain") { mode = "maintain"; }
                 else if (a == "--help" || a == "-h" || a == "/?") { mode = "help"; }
                 else { mode = "help"; modeArg = "Unknown argument: " + args[i]; break; }
             }
@@ -77,8 +78,17 @@ namespace BenQPower
                 Logger.Init(cfg.ExpandedLogDirectory, cfg.LogMaxSizeKb, cfg.LogKeepFiles, interactive);
                 Logger.Info("BenQPower " + Assembly.GetExecutingAssembly().GetName().Version + " (" + mode + "), config " + cfg.SourcePath);
                 Logger.Info("Settings: " + cfg);
+                // Helps to tell a SYSTEM (session 0) run from a user-session run in the log.
+                Logger.Info("Running as " + System.Security.Principal.WindowsIdentity.GetCurrent().Name
+                    + " in session " + System.Diagnostics.Process.GetCurrentProcess().SessionId);
 
                 if (mode == "test") return RunTest(cfg, modeArg);
+                if (mode == "maintain")
+                {
+                    string r = new DisplayMaintenance(cfg).RunOnce();
+                    Logger.Info("Maintenance result: " + r + ". Log: " + Logger.LogPath);
+                    return r == "ok" ? 0 : 1;
+                }
                 return RunBackground(cfg);
             }
             catch (Exception ex)
@@ -126,12 +136,24 @@ namespace BenQPower
                     Logger.Error("Unhandled exception (terminating=" + e.IsTerminating + "): " + (ex != null ? ex.ToString() : "unknown"));
                 };
 
+                // Display maintenance over ADB: shortly after start (the MCore4 or the
+                // display may just have rebooted), then every adbCheckMinutes.
+                System.Threading.Timer maintenanceTimer = null;
+                if (cfg.AdbEnabled)
+                {
+                    DisplayMaintenance maintenance = new DisplayMaintenance(cfg);
+                    maintenanceTimer = new System.Threading.Timer(delegate { maintenance.RunOnce(); }, null,
+                        30 * 1000, cfg.AdbCheckMinutes * 60 * 1000);
+                    Logger.Info("ADB maintenance scheduled: first run in 30 s, then every " + cfg.AdbCheckMinutes + " min.");
+                }
+
                 using (PowerController controller = new PowerController(cfg))
                 using (PowerWindow window = new PowerWindow(controller))
                 {
                     Logger.Info("Running. Waiting for display state changes.");
                     Application.Run(new ApplicationContext());
                 }
+                if (maintenanceTimer != null) maintenanceTimer.Dispose();
                 Logger.Info("Stopped.");
                 GC.KeepAlive(mutex);
             }
@@ -145,9 +167,10 @@ namespace BenQPower
             Console.WriteLine();
             Console.WriteLine("  " + exe + "                      run hidden in the background");
             Console.WriteLine("  " + exe + " --test on|off        send one command now and print the result");
-            Console.WriteLine("  " + exe + " --install [user]     register the 'At log on' scheduled task");
-            Console.WriteLine("                                   (default user: current user; e.g. Skype)");
+            Console.WriteLine("  " + exe + " --install [user]     register the scheduled task");
+            Console.WriteLine("                                   (default: current user, e.g. Skype; SYSTEM = at startup as SYSTEM)");
             Console.WriteLine("  " + exe + " --uninstall          remove the scheduled task");
+            Console.WriteLine("  " + exe + " --maintain           run the ADB display maintenance once (clock, apps)");
             Console.WriteLine("  " + exe + " --config <path>      use this config file instead of the default");
             Console.WriteLine();
             Console.WriteLine("Config search order: <exe folder>\\config.json, %ProgramData%\\BenQPower\\config.json");

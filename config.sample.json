@@ -1,10 +1,12 @@
 {
-  "displayHost": "192.168.1.50",
+  "displayHost": "192.168.1.15",
   "displayPort": 4660,
   "displayId": "01",
 
   "onValue": "001",
   "offValue": "000",
+  "inputValue": "",
+  "inputDelayMs": 1500,
 
   "offDelaySeconds": 10,
   "onDelaySeconds": 0,
@@ -17,6 +19,18 @@
 
   "sendStateOnStartup": true,
   "sendOffOnSuspend": true,
+
+  "adbEnabled": false,
+  "adbPath": "platform-tools\\adb.exe",
+  "adbPort": 5555,
+  "adbCheckMinutes": 30,
+  "timeZone": "Europe/Amsterdam",
+  "use24HourClock": true,
+  "maxClockDriftSeconds": 60,
+  "disablePackages": ["com.ecloud.eshare.server", "com.ecloud.eairplay", "com.ecloud.emedia"],
+  "bootAnimation": "",
+  "bootLogo": "",
+  "bootSound": "",
 
   "logDirectory": "%ProgramData%\\BenQPower",
   "logMaxSizeKb": 1024,

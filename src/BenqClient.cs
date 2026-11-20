@@ -44,7 +44,59 @@ namespace BenQPower
         /// <summary>Builds the ASCII power frame, including the trailing CR.</summary>
         public static string BuildPowerFrame(string displayId, string value)
         {
-            string body = displayId + "s" + "!" + value + "\r";
+            return BuildSetFrame(displayId, '!', value);
+        }
+
+        /// <summary>Video source frame (command 0x22 '"'), e.g. "801s\"001\r" = HDMI1.</summary>
+        public static string BuildInputFrame(string displayId, string value)
+        {
+            return BuildSetFrame(displayId, '"', value);
+        }
+
+        /// <summary>Volume frame (command 0x35 '5'), value 000-100.</summary>
+        public static string BuildVolumeFrame(string displayId, int volume)
+        {
+            int v = Math.Max(0, Math.Min(100, volume));
+            return BuildSetFrame(displayId, '5', v.ToString("000", CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>Sets the display volume (0-100), up to 2 attempts.</summary>
+        public SendResult SendVolume(int volume, string label)
+        {
+            string frame = BuildVolumeFrame(_cfg.DisplayId, volume);
+            SendResult r = SendResult.NetworkError;
+            for (int attempt = 1; attempt <= 2; attempt++)
+            {
+                r = SendOnce(frame, label + " volume " + volume, attempt, 2);
+                if (r == SendResult.Ack || r == SendResult.Nak) break;
+                if (attempt < 2) Thread.Sleep(1000);
+            }
+            if (r == SendResult.Ack) Logger.Info("Volume set to " + volume + ".");
+            else if (r == SendResult.Nak) Logger.Warn("Display rejected volume " + volume + " (reply '-').");
+            else if (r == SendResult.NoReply) Logger.Warn("No reply for volume " + volume + ".");
+            else Logger.Warn("Could not set volume " + volume + ".");
+            return r;
+        }
+
+        /// <summary>Human-readable name of a video source value.</summary>
+        public static string InputName(string value)
+        {
+            switch (value)
+            {
+                case "000": return "VGA";
+                case "001": return "HDMI1";
+                case "002": return "HDMI2";
+                case "021": return "HDMI3";
+                case "022": return "HDMI4";
+                case "101": return "Android";
+                case "102": return "OPS";
+                default: return value;
+            }
+        }
+
+        private static string BuildSetFrame(string displayId, char command, string value)
+        {
+            string body = displayId + "s" + command + value + "\r";
             // Length field counts every byte after itself (id..CR). For the
             // standard 2-char ID + 3-char value this is 8. Kept computed so a
             // mistake in the config shows up as an odd length in the log
@@ -87,6 +139,7 @@ namespace BenQPower
                 switch (r)
                 {
                     case SendResult.Ack:
+                        AfterPower(value, label);
                         return true;
                     case SendResult.Nak:
                         Logger.Error("Display rejected '" + label + "' (reply '-'). Check display ID, command and value against the RM5501K manual. Not retrying.");
@@ -95,6 +148,7 @@ namespace BenQPower
                         if (!_cfg.RequireAck)
                         {
                             Logger.Warn("No reply for '" + label + "'; accepting because requireAck=false.");
+                            AfterPower(value, label);
                             return true;
                         }
                         break;
@@ -114,6 +168,36 @@ namespace BenQPower
             }
             Logger.Error("Giving up on '" + label + "' after " + attempts + " attempt(s).");
             return false;
+        }
+
+        private void AfterPower(string value, string label)
+        {
+            if (value == _cfg.OnValue && !string.IsNullOrEmpty(_cfg.InputValue))
+                SendInput(label);
+        }
+
+        /// <summary>
+        /// Selects the configured video source. Called after a successful "on".
+        /// A failure is only logged: the display is on, which matters most.
+        /// </summary>
+        public SendResult SendInput(string label)
+        {
+            string name = InputName(_cfg.InputValue);
+            if (_cfg.InputDelayMs > 0) Thread.Sleep(_cfg.InputDelayMs);
+            string frame = BuildInputFrame(_cfg.DisplayId, _cfg.InputValue);
+            SendResult r = SendResult.NetworkError;
+            for (int attempt = 1; attempt <= 2; attempt++)
+            {
+                r = SendOnce(frame, label + " input " + name, attempt, 2);
+                if (r == SendResult.Ack || r == SendResult.Nak) break;
+                if (r == SendResult.NoReply && !_cfg.RequireAck) break;
+                if (attempt < 2) Thread.Sleep(1000);
+            }
+            if (r == SendResult.Ack) Logger.Info("Input set to " + name + ".");
+            else if (r == SendResult.Nak) Logger.Warn("Display rejected input " + name + " (reply '-').");
+            else if (r == SendResult.NoReply) Logger.Warn("No reply for input " + name + ".");
+            else Logger.Warn("Could not set input " + name + ".");
+            return r;
         }
 
         /// <summary>One connect/send/receive cycle.</summary>
@@ -149,12 +233,18 @@ namespace BenQPower
                 }
 
                 Logger.Info(prefix + "Reply " + Printable(reply));
-                // Look at the first non-whitespace character. Some firmwares
-                // may echo or prefix the reply; anything unrecognised is logged
-                // and treated as "no reply" so it can be investigated.
+                // The RM5501K guide shows the reply as [length][id][+|-][CR],
+                // e.g. "401+\r"; older series reply just "+\r". So look at the
+                // first or the last non-whitespace character. Anything else is
+                // logged and treated as "no reply" so it can be investigated.
                 string trimmed = reply.Trim();
-                if (trimmed.StartsWith("+")) return SendResult.Ack;
-                if (trimmed.StartsWith("-")) return SendResult.Nak;
+                if (trimmed.Length > 0)
+                {
+                    char first = trimmed[0];
+                    char last = trimmed[trimmed.Length - 1];
+                    if (first == '+' || last == '+') return SendResult.Ack;
+                    if (first == '-' || last == '-') return SendResult.Nak;
+                }
                 Logger.Warn(prefix + "Unrecognised reply; treating as no reply.");
                 return SendResult.NoReply;
             }
