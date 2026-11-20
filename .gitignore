@@ -1,0 +1,18 @@
+# Build output
+bin/
+obj/
+*.exe
+*.pdb
+
+# Local configuration (contains site-specific IPs)
+config.json
+
+# Visual Studio / Rider
+.vs/
+*.user
+*.suo
+.idea/
+
+# Logs
+*.log
+log*.txt

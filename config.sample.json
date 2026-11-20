@@ -1,0 +1,24 @@
+{
+  "displayHost": "192.168.1.50",
+  "displayPort": 4660,
+  "displayId": "01",
+
+  "onValue": "001",
+  "offValue": "000",
+
+  "offDelaySeconds": 10,
+  "onDelaySeconds": 0,
+
+  "retryCount": 6,
+  "retryDelayMs": 3000,
+  "connectTimeoutMs": 3000,
+  "replyTimeoutMs": 2000,
+  "requireAck": false,
+
+  "sendStateOnStartup": true,
+  "sendOffOnSuspend": true,
+
+  "logDirectory": "%ProgramData%\\BenQPower",
+  "logMaxSizeKb": 1024,
+  "logKeepFiles": 5
+}
