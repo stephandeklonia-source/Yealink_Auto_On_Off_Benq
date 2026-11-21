@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  BenQPower overlay for the BenQ RM5501K (Android 5.0.1): power-on intro and no-signal screen.
+  Plays an intro (frames from an MP4) when BenQPower switches the display on, and shows
+  "No signal" top right while the TV app reports no signal (ktc.status.signal = 0).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.benqpower.nosignal"
+    android:versionCode="2"
+    android:versionName="2.0">
+
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="22" />
+
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+
+    <application
+        android:label="BenQPower No Signal"
+        android:allowBackup="false">
+
+        <service
+            android:name=".OverlayService"
+            android:exported="true" />
+
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

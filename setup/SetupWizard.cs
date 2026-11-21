@@ -503,6 +503,11 @@ namespace BenQPower.Setup
             c.DisablePackages = _baseConfig.DisablePackages;
             c.BootAnimation = _baseConfig.BootAnimation;
             c.BootLogo = _baseConfig.BootLogo;
+            c.NoSignalApp = _baseConfig.NoSignalApp;
+            c.NoSignalImage = _baseConfig.NoSignalImage;
+            c.NoSignalText = _baseConfig.NoSignalText;
+            c.IntroFrames = _baseConfig.IntroFrames;
+            c.IntroDelayMs = _baseConfig.IntroDelayMs;
             // Meeting rooms: no start-up jingle unless a config explicitly wants it.
             c.BootSound = string.IsNullOrEmpty(_baseConfig.BootSound) ? "off" : _baseConfig.BootSound;
             c.InputValue = InputValues[Math.Max(0, _input.SelectedIndex)];
@@ -579,7 +584,12 @@ namespace BenQPower.Setup
             sb.Append("],\r\n");
             sb.Append("  \"bootAnimation\": ").Append(JsonString(c.BootAnimation ?? "")).Append(",\r\n");
             sb.Append("  \"bootLogo\": ").Append(JsonString(c.BootLogo ?? "")).Append(",\r\n");
-            sb.Append("  \"bootSound\": ").Append(JsonString(c.BootSound ?? "")).Append(",\r\n\r\n");
+            sb.Append("  \"bootSound\": ").Append(JsonString(c.BootSound ?? "")).Append(",\r\n");
+            sb.Append("  \"noSignalApp\": ").Append(JsonString(c.NoSignalApp ?? "")).Append(",\r\n");
+            sb.Append("  \"noSignalImage\": ").Append(JsonString(c.NoSignalImage ?? "")).Append(",\r\n");
+            sb.Append("  \"noSignalText\": ").Append(JsonString(c.NoSignalText ?? "No signal")).Append(",\r\n");
+            sb.Append("  \"introFrames\": ").Append(JsonString(c.IntroFrames ?? "")).Append(",\r\n");
+            sb.Append("  \"introDelayMs\": ").Append(Num(c.IntroDelayMs)).Append(",\r\n\r\n");
             sb.Append("  \"logDirectory\": ").Append(JsonString(c.LogDirectory)).Append(",\r\n");
             sb.Append("  \"logMaxSizeKb\": ").Append(Num(c.LogMaxSizeKb)).Append(",\r\n");
             sb.Append("  \"logKeepFiles\": ").Append(Num(c.LogKeepFiles)).Append("\r\n");
@@ -640,6 +650,18 @@ namespace BenQPower.Setup
             return FindNextToSetup("bootlogo.jpg");
         }
 
+        /// <summary>nosignal.apk (no-signal overlay app) next to BenQPowerSetup.exe, or null.</summary>
+        private static string FindNoSignalApp()
+        {
+            return FindNextToSetup("nosignal.apk");
+        }
+
+        /// <summary>intro.zip (power-on intro frames) next to BenQPowerSetup.exe, or null.</summary>
+        private static string FindIntro()
+        {
+            return FindNextToSetup("intro.zip");
+        }
+
         private static string FindNextToSetup(string name)
         {
             string p = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name);
@@ -688,6 +710,10 @@ namespace BenQPower.Setup
             if (boot != null) c.BootAnimation = boot;
             string logo = FindBootLogo();
             if (logo != null) c.BootLogo = logo;
+            string noSignal = FindNoSignalApp();
+            if (noSignal != null) c.NoSignalApp = noSignal;
+            string introZip = FindIntro();
+            if (introZip != null) c.IntroFrames = introZip;
             SetResult(_adbResult, null, "Bezig... (eerste keer: bevestig de melding op het scherm)");
             RunBusy(delegate
             {
@@ -748,7 +774,8 @@ namespace BenQPower.Setup
                 "  Uit-stand:    " + c.OffValue + (c.OffValue == "000" ? "  (monitor uit)" : "  (standby)") + "\r\n" +
                 "  Kanaal aan:   " + (string.IsNullOrEmpty(c.InputValue) ? "niet wijzigen" : BenqClient.InputName(c.InputValue)) + "\r\n" +
                 "  ADB-onderhoud: " + (_adbEnable.Checked ? "aan (" + DescribeAdb(_adbOutcome) + ")"
-                    + (FindBootLogo() != null || FindBootAnimation() != null ? " + logo" : "") + ", geluid uit" : "uit") + "\r\n" +
+                    + (FindBootLogo() != null || FindBootAnimation() != null ? " + logo" : "")
+                    + (FindNoSignalApp() != null ? " + no-signal" : "") + (FindIntro() != null ? " + intro" : "") + ", geluid uit" : "uit") + "\r\n" +
                 "  Start:        " + (_runAsSystem.Checked ? "als SYSTEM bij opstarten" : "bij aanmelden van " + _taskUser.Text.Trim()) + "\r\n" +
                 "  Test UIT:     " + Describe(_offOutcome) + "\r\n" +
                 "  Test AAN:     " + Describe(_onOutcome) + "\r\n" +
@@ -946,6 +973,8 @@ namespace BenQPower.Setup
                 c.AdbPath = @"platform-tools\adb.exe";
                 if (FindBootAnimation() != null) c.BootAnimation = "bootanimation.zip";
                 if (FindBootLogo() != null) c.BootLogo = "bootlogo.jpg";
+                if (FindNoSignalApp() != null) c.NoSignalApp = "nosignal.apk";
+                if (FindIntro() != null) c.IntroFrames = "intro.zip";
             }
             else
             {
@@ -996,6 +1025,10 @@ namespace BenQPower.Setup
                     CopyNextToExe(FindBootAnimation(), dir, "bootanimation.zip");
                 if (c.AdbEnabled && c.BootLogo == "bootlogo.jpg")
                     CopyNextToExe(FindBootLogo(), dir, "bootlogo.jpg");
+                if (c.AdbEnabled && c.NoSignalApp == "nosignal.apk")
+                    CopyNextToExe(FindNoSignalApp(), dir, "nosignal.apk");
+                if (c.AdbEnabled && c.IntroFrames == "intro.zip")
+                    CopyNextToExe(FindIntro(), dir, "intro.zip");
 
                 string cfgPath = Path.Combine(dir, "config.json");
                 File.WriteAllText(cfgPath, ToJson(c), new UTF8Encoding(false));

@@ -97,6 +97,33 @@ namespace BenQPower
         [DataMember(Name = "bootSound")]
         public string BootSound;
 
+        /// <summary>
+        /// No-signal overlay app (nosignal.apk, relative to the exe folder): shows a
+        /// background with a balloon while the HDMI input has no signal. Empty = not installed.
+        /// </summary>
+        [DataMember(Name = "noSignalApp")]
+        public string NoSignalApp;
+
+        /// <summary>Background JPEG for the no-signal overlay. Empty = the bootLogo image.</summary>
+        [DataMember(Name = "noSignalImage")]
+        public string NoSignalImage;
+
+        /// <summary>No-signal text, white in the top right corner.</summary>
+        [DataMember(Name = "noSignalText")]
+        public string NoSignalText;
+
+        /// <summary>
+        /// Power-on intro: frame zip made from an MP4 with tools\mp4-to-frames.cmd
+        /// (relative to the exe folder). Played by the no-signal app just before the
+        /// display is switched on; its last frame is the no-signal background. Empty = no intro.
+        /// </summary>
+        [DataMember(Name = "introFrames")]
+        public string IntroFrames;
+
+        /// <summary>How long the intro holds its first frame while the backlight comes on.</summary>
+        [DataMember(Name = "introDelayMs")]
+        public int IntroDelayMs;
+
         /// <summary>Delay before "off" is sent; an "on" within this window cancels it (motion sensor flapping).</summary>
         [DataMember(Name = "offDelaySeconds")]
         public int OffDelaySeconds;
@@ -249,6 +276,11 @@ namespace BenQPower
             BootAnimation = "";
             BootLogo = "";
             BootSound = "";
+            NoSignalApp = "";
+            NoSignalImage = "";
+            NoSignalText = "No signal";
+            IntroFrames = "";
+            IntroDelayMs = 1000;
             OffDelaySeconds = 10;
             OnDelaySeconds = 0;
             RetryCount = 6;
@@ -305,6 +337,19 @@ namespace BenQPower
             BootSound = (BootSound ?? "").Trim().ToLowerInvariant();
             if (BootSound != "" && BootSound != "on" && BootSound != "off")
                 throw new InvalidDataException("bootSound must be \"on\", \"off\" or \"\": " + BootSound);
+            NoSignalApp = (NoSignalApp ?? "").Trim();
+            NoSignalImage = (NoSignalImage ?? "").Trim();
+            NoSignalText = (NoSignalText ?? "").Trim();
+            if (NoSignalText.Length == 0) NoSignalText = "No signal";
+            IntroFrames = (IntroFrames ?? "").Trim();
+            if (IntroDelayMs < 0) IntroDelayMs = 0;
+            if (IntroDelayMs > 10000) IntroDelayMs = 10000;
+            foreach (char ch in NoSignalText)
+            {
+                // Passed to "am startservice --es" inside single quotes.
+                if (ch == '\'' || ch == '\\' || ch < ' ')
+                    throw new InvalidDataException("noSignalText must not contain quotes, backslashes or control characters.");
+            }
             if (DisablePackages == null) DisablePackages = new string[0];
             foreach (string p in DisablePackages)
             {
@@ -352,6 +397,30 @@ namespace BenQPower
             get { return Resolve(BootLogo); }
         }
 
+        /// <summary>No-signal overlay APK resolved against the exe folder, or null.</summary>
+        public string ResolvedNoSignalApp
+        {
+            get { return Resolve(NoSignalApp); }
+        }
+
+        /// <summary>Intro frame zip resolved against the exe folder, or null.</summary>
+        public string ResolvedIntroFrames
+        {
+            get { return Resolve(IntroFrames); }
+        }
+
+        /// <summary>True when the power-on intro should be started before "on".</summary>
+        public bool IntroEnabled
+        {
+            get { return AdbEnabled && NoSignalApp.Length > 0 && IntroFrames.Length > 0; }
+        }
+
+        /// <summary>Background for the overlay: noSignalImage, else bootLogo, or null.</summary>
+        public string ResolvedNoSignalImage
+        {
+            get { return Resolve(NoSignalImage.Length > 0 ? NoSignalImage : BootLogo); }
+        }
+
         private static string Resolve(string path)
         {
             if (string.IsNullOrEmpty(path)) return null;
@@ -382,7 +451,9 @@ namespace BenQPower
                 + " disable=" + string.Join(",", DisablePackages ?? new string[0])
                 + " bootAnimation=" + (string.IsNullOrEmpty(BootAnimation) ? "unchanged" : BootAnimation)
                 + " bootLogo=" + (string.IsNullOrEmpty(BootLogo) ? "unchanged" : BootLogo)
-                + " bootSound=" + (BootSound.Length == 0 ? "unchanged" : BootSound) : "off");
+                + " bootSound=" + (BootSound.Length == 0 ? "unchanged" : BootSound)
+                + " noSignalApp=" + (NoSignalApp.Length == 0 ? "off" : NoSignalApp)
+                + " intro=" + (IntroFrames.Length == 0 ? "off" : IntroFrames + " (+" + IntroDelayMs + "ms)") : "off");
             return sb.ToString();
         }
     }

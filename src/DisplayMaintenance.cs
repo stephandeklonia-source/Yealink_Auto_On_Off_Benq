@@ -237,6 +237,7 @@ namespace BenQPower
             if (!CheckBootAnimation(root)) allOk = false;
             if (!CheckBootLogo(root)) allOk = false;
             if (!CheckBootSound(root)) allOk = false;
+            if (!CheckNoSignalApp()) allOk = false;
 
             Logger.Info("ADB maintenance " + (allOk ? "done, display is as configured." : "finished with warnings."));
             return allOk ? "ok" : "partial";
@@ -591,6 +592,146 @@ namespace BenQPower
             {
                 try { File.Delete(tmp); } catch { }
             }
+        }
+
+        private const string NoSignalPackage = "com.benqpower.nosignal";
+        private const string NoSignalImagePath = "/data/local/tmp/benqpower_nosignal.jpg";
+        private const string IntroPath = "/data/local/tmp/benqpower_intro.zip";
+
+        /// <summary>
+        /// Starts the power-on intro on the display (called just before "on" is
+        /// sent over LAN). Quick: at most a few seconds, never waits for a running
+        /// maintenance. Returns true when the intro was started.
+        /// </summary>
+        public bool StartIntro()
+        {
+            if (!Monitor.TryEnter(RunLock))
+            {
+                Logger.Info("ADB: maintenance is running; intro skipped.");
+                return false;
+            }
+            try
+            {
+                if (!_adb.Exists) return false;
+                _adb.EnsureKey();
+                _adb.Run("connect " + _adb.Serial, 4000);
+                if (_adb.State() != "device")
+                {
+                    Logger.Warn("ADB: display " + _adb.Serial + " not reachable; intro skipped.");
+                    return false;
+                }
+                AdbResult r = _adb.Shell("am startservice -n " + NoSignalPackage + "/.OverlayService --ez intro true");
+                if (OneLine(r.Output).IndexOf("Error") >= 0)
+                {
+                    Logger.Warn("ADB: intro not started: " + OneLine(r.Output));
+                    return false;
+                }
+                Logger.Info("ADB: power-on intro started.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn("ADB: intro not started: " + ex.Message);
+                return false;
+            }
+            finally
+            {
+                try { if (_adb.Exists) _adb.KillServer(); } catch { }
+                Monitor.Exit(RunLock);
+            }
+        }
+
+        /// <summary>
+        /// Installs or updates the no-signal overlay app (android\nosignal), puts
+        /// its background image on the display and (re)starts its service with
+        /// the configured text. The app itself watches BenQ's TV app.
+        /// </summary>
+        private bool CheckNoSignalApp()
+        {
+            string apk = _cfg.ResolvedNoSignalApp;
+            if (apk == null) return true;
+            if (!File.Exists(apk))
+            {
+                Logger.Warn("ADB: no-signal app " + apk + " not found.");
+                return false;
+            }
+            bool ok = true;
+
+            string installed = "";
+            string path = OneLine(_adb.Shell("pm path " + NoSignalPackage).Output);
+            if (path.StartsWith("package:"))
+                installed = FirstWord(_adb.Shell("md5 " + path.Substring(8).Trim()).Output);
+            if (installed == LocalMd5(apk))
+            {
+                Logger.Info("ADB: no-signal app OK.");
+            }
+            else
+            {
+                AdbResult r = _adb.Run("-s " + _adb.Serial + " install -r \"" + apk + "\"", 60000);
+                string outp = OneLine(r.Output);
+                if (outp.IndexOf("INCONSISTENT_CERTIFICATES") >= 0 || outp.IndexOf("UPDATE_INCOMPATIBLE") >= 0)
+                {
+                    // Built on another PC (other signing key): replace it.
+                    _adb.Device("uninstall " + NoSignalPackage);
+                    r = _adb.Run("-s " + _adb.Serial + " install \"" + apk + "\"", 60000);
+                    outp = OneLine(r.Output);
+                }
+                if (outp.IndexOf("Success") >= 0) Logger.Info("ADB: no-signal app " + (installed.Length > 0 ? "updated." : "installed."));
+                else
+                {
+                    Logger.Warn("ADB: installing the no-signal app failed: " + outp);
+                    return false;
+                }
+            }
+
+            string image = _cfg.ResolvedNoSignalImage;
+            if (image == null && _cfg.ResolvedIntroFrames != null)
+            {
+                // The no-signal background is the last intro frame.
+            }
+            else if (image != null && File.Exists(image))
+            {
+                if (FirstWord(_adb.Shell("md5 " + NoSignalImagePath).Output) != LocalMd5(image))
+                {
+                    AdbResult push = _adb.Device("push \"" + image + "\" " + NoSignalImagePath);
+                    _adb.Shell("chmod 644 " + NoSignalImagePath);
+                    if (push.Ok) Logger.Info("ADB: no-signal background updated.");
+                    else { Logger.Warn("ADB: upload of the no-signal background failed: " + OneLine(push.Output)); ok = false; }
+                }
+            }
+            string introLocal = _cfg.ResolvedIntroFrames;
+            string introRemote = "";
+            if (introLocal != null)
+            {
+                if (!File.Exists(introLocal))
+                {
+                    Logger.Warn("ADB: intro " + introLocal + " not found.");
+                    ok = false;
+                }
+                else
+                {
+                    introRemote = IntroPath;
+                    if (FirstWord(_adb.Shell("md5 " + IntroPath).Output) != LocalMd5(introLocal))
+                    {
+                        AdbResult push = _adb.Run("-s " + _adb.Serial + " push \"" + introLocal + "\" " + IntroPath, 120000);
+                        _adb.Shell("chmod 644 " + IntroPath);
+                        if (push.Ok) Logger.Info("ADB: power-on intro updated.");
+                        else { Logger.Warn("ADB: upload of the intro failed: " + OneLine(push.Output)); ok = false; }
+                    }
+                }
+            }
+
+            // Fallback for "is the TV app in front" when the process list is restricted.
+            _adb.Shell("appops set " + NoSignalPackage + " GET_USAGE_STATS allow");
+            AdbResult start = _adb.Shell("am startservice -n " + NoSignalPackage + "/.OverlayService"
+                + " --es text '" + _cfg.NoSignalText + "' --es image " + NoSignalImagePath
+                + " --es intro_file '" + introRemote + "' --ei intro_delay " + _cfg.IntroDelayMs);
+            if (OneLine(start.Output).IndexOf("Error") >= 0)
+            {
+                Logger.Warn("ADB: starting the no-signal app failed: " + OneLine(start.Output));
+                ok = false;
+            }
+            return ok;
         }
 
         private static string FirstWord(string s)

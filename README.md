@@ -77,6 +77,10 @@ build.cmd
 It runs the C# 5 compiler that ships with .NET Framework (`csc.exe`) twice:
 `bin\BenQPower.exe` from `src\*.cs`, then `bin\BenQPowerSetup.exe` from `src\*.cs` +
 `setup\*.cs` with `BenQPower.exe` embedded as a resource and the elevation manifest.
+If the Android SDK (build-tools + a platform) and a JDK are present (Android Studio installs
+both), it also builds `bin\nosignal.apk` with `android\nosignal\build-apk.cmd`; without them
+that step is skipped. The APK is signed with a key created once per build PC in
+`%USERPROFILE%\.benqpower\nosignal.keystore`.
 
 `BenQPower.csproj` is for development in Visual Studio / MSBuild. It is pinned to
 `LangVersion 5` so the code keeps compiling with the old csc.exe. Do not use newer C# features
@@ -108,6 +112,11 @@ the first build. JSON does not allow comments, so the fields are explained here:
 | `bootAnimation` | `""` | Boot animation zip to keep on the display, relative to the exe folder. Empty = do not touch. |
 | `bootLogo` | `""` | First boot logo (`/tvconfig/boot0.jpg`), 1920x1080 baseline JPEG. Empty = do not touch. |
 | `bootSound` | `""` | Start-up jingle: `"off"`, `"on"` or `""` (do not touch). |
+| `noSignalApp` | `""` | No-signal overlay app (`nosignal.apk`, relative to the exe folder). Empty = not installed. |
+| `noSignalImage` | `""` | Background JPEG for the no-signal screen when there is no intro. Empty = the `bootLogo` image. |
+| `noSignalText` | `"No signal"` | White text top right (no quotes or backslashes). |
+| `introFrames` | `""` | Power-on intro: frame zip from `tools\mp4-to-frames.cmd` (e.g. `intro.zip`). Empty = no intro. |
+| `introDelayMs` | `1000` | How long the intro holds its first frame while the backlight comes on. |
 | `offDelaySeconds` | `10` | Debounce before "off" is sent. |
 | `onDelaySeconds` | `0` | Debounce before "on" is sent. |
 | `retryCount` | `6` | Attempts per command. |
@@ -192,6 +201,33 @@ port 5555. BenQPower uses it to keep the display tidy:
   `bootlogo.jpg` from next to `BenQPowerSetup.exe`.
 * **Start-up sound** (`bootSound`: `"off"`/`"on"`/`""`): sets `MUSIC_ON` in
   `/tvconfig/boot.ini` (the jingle `boot0.mp3`). The wizard sets it to `"off"`.
+* **No-signal screen** (`noSignalApp`, `noSignalImage`, `noSignalText`): BenQ's own
+  no-signal message is a floating text in the TV app (`com.mstar.tv.tvplayer.ui`,
+  `RootActivity.mNoSignalView`). That app sets the system property `ktc.status.signal` to `0`
+  while it shows the message and to `1` when there is a picture. Instead of changing BenQ's app
+  (a system app; a broken copy means no HDMI picture), BenQPower installs a small app of its
+  own, `android\nosignal` (`com.benqpower.nosignal`). Its service checks every second; while
+  `ktc.status.signal` is `0` and the TV app is in front, it shows a full-screen overlay: a
+  dark background with `noSignalText` (default "No signal") in white in the top right corner.
+  The background is the last frame of the intro (below), else `noSignalImage`, else the
+  `bootLogo` image, else black. The overlay takes no touches and the text moves a few pixels
+  every 3 minutes against burn-in. BenQPower installs/updates the APK (MD5 compare), copies the
+  files to `/data/local/tmp/benqpower_*` and starts the service; the app also starts itself
+  after a reboot. The wizard takes a `nosignal.apk` from next to `BenQPowerSetup.exe`.
+  Test on the display (shows it for 20 s):
+  `adb shell am startservice -n com.benqpower.nosignal/.OverlayService --ez preview true`.
+  Remove: `adb uninstall com.benqpower.nosignal`. *Not yet tested on a real display.*
+* **Power-on intro** (`introFrames`, `introDelayMs`): an MP4 (e.g. 8 s) that plays every time
+  BenQPower switches the display on. Just before it sends "on" over LAN, BenQPower starts the
+  intro over ADB (`am startservice ... --ez intro true`, a few seconds at most; skipped when
+  the display does not answer or the maintenance is running). The app holds the first frame
+  for `introDelayMs` (backlight coming on), plays the intro to the end, and then shows
+  "No signal" on the last frame if HDMI is still missing, or disappears. The MP4 is converted
+  once into a zip of JPEG frames: `tools\mp4-to-frames.cmd intro.mp4 bin\intro.zip`
+  (1280x720, 25 fps, Windows' own media stack). The app draws the frames itself instead of
+  using Android's video player, because on this MStar display that player shares the video path
+  with the HDMI input. The wizard takes an `intro.zip` from next to `BenQPowerSetup.exe`.
+  Test: `adb shell am startservice -n com.benqpower.nosignal/.OverlayService --ez intro true`.
 * It runs 30 s after BenQPower starts (so after every MCore4 restart) and then every
   `adbCheckMinutes`. Only what differs is changed, and every step is logged with `ADB:`.
   Power and input over port 4660 never depend on ADB.
@@ -369,7 +405,9 @@ src/TaskInstaller.cs    scheduled task XML + schtasks.exe
 setup/SetupProgram.cs   entry point of BenQPowerSetup.exe (admin check)
 setup/SetupWizard.cs    WinForms wizard: settings, test, install, uninstall
 setup/setup.manifest    requireAdministrator manifest for the setup
-build.cmd               csc build of BenQPower.exe and BenQPowerSetup.exe
+android/nosignal/       overlay app for the display: power-on intro + no-signal (Java, Android 5)
+tools/mp4-to-frames.cmd converts an MP4 into the intro frame zip (tools/Mp4ToFrames.cs)
+build.cmd               csc build of BenQPower.exe and BenQPowerSetup.exe (+ nosignal.apk)
 BenQPower.csproj        optional MSBuild/Visual Studio project
 config.sample.json      sample configuration
 ```

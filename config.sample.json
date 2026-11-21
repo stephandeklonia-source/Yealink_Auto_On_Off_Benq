@@ -31,6 +31,11 @@
   "bootAnimation": "",
   "bootLogo": "",
   "bootSound": "",
+  "noSignalApp": "",
+  "noSignalImage": "",
+  "noSignalText": "No signal",
+  "introFrames": "",
+  "introDelayMs": 1000,
 
   "logDirectory": "%ProgramData%\\BenQPower",
   "logMaxSizeKb": 1024,
