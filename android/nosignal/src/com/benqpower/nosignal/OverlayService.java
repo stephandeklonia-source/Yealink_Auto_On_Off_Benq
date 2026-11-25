@@ -28,8 +28,8 @@ import java.util.Random;
  * switches the display on over LAN. The service plays the frame zip (made
  * from an MP4) once, over everything.
  *
- * No signal: while BenQ's TV app is in front and reports no signal (system
- * property ktc.status.signal = "0"), the overlay shows a dark background (the
+ * No signal: while BenQ's TV app is in front and the MStar TV API reports no
+ * stable signal on the current input, the overlay shows a dark background (the
  * last intro frame, or the configured image) with white text in the top right
  * corner. After the intro it switches straight to this when there is still no
  * HDMI signal.
@@ -44,7 +44,13 @@ import java.util.Random;
 public class OverlayService extends Service {
     private static final String TAG = "BenQPowerNoSignal";
     private static final String TV_PACKAGE = "com.mstar.tv.tvplayer.ui";
-    private static final long POLL_MS = 1000;
+    // The MStar API sees signal loss ~3 s before BenQ shows its own text, so 500 ms is
+    // plenty (each call also logs in logcat). The "TV app in front" check is cached.
+    private static final long POLL_MS = 500;
+    private static final long FRONT_CHECK_MS = 1000;
+    // After the intro, wait this long for HDMI before showing "No signal" text;
+    // the overlay stays up meanwhile, so BenQ's screen never shows through.
+    private static final long AFTER_INTRO_GRACE_MS = 3000;
     private static final long SHIFT_MS = 3 * 60 * 1000;
     private static final int SHIFT_PX = 8;
 
@@ -65,6 +71,11 @@ public class OverlayService extends Service {
     private long previewUntil;
     private long eventsFrom;
     private String foregroundFromEvents;
+    private boolean tvInFront;
+    private long nextFrontCheck;
+    private long graceUntil;
+    private String frontPackage = "";
+    private String lastLogged = "";
 
     private final Runnable poll = new Runnable() {
         @Override
@@ -145,6 +156,7 @@ public class OverlayService extends Service {
             return;
         }
         if (intro != null) intro.cancel();
+        graceUntil = 0;
         addView();
         view.setText(null);
         view.setShift(0, 0);
@@ -160,10 +172,18 @@ public class OverlayService extends Service {
                             background = lastFrame;
                             backgroundLoaded = true;
                         }
-                        Log.i(TAG, "intro finished");
-                        // Straight to "no signal" if HDMI is still missing, else away.
-                        if (noSignalNow()) { noSignalCount = 2; showNoSignal(); }
-                        else removeView();
+                        boolean signal = signalPresent();
+                        Log.i(TAG, "intro finished, signal=" + signal + " tvInFront=" + isTvInFront());
+                        if (signal || !isTvInFront()) {
+                            // HDMI picture is there (or another app is in front): done.
+                            removeView();
+                        } else {
+                            // Keep covering the screen: show the dark last frame and give
+                            // HDMI a moment before the text appears. BenQ's screen never shows.
+                            showNoSignal();
+                            view.setText(null);
+                            graceUntil = System.currentTimeMillis() + AFTER_INTRO_GRACE_MS;
+                        }
                     }
                 });
             }
@@ -173,18 +193,68 @@ public class OverlayService extends Service {
 
     // ------------------------------------------------------------------ no signal
 
-    private boolean noSignalNow() {
-        return System.currentTimeMillis() < previewUntil
-                || ("0".equals(getProperty("ktc.status.signal")) && isTvInFront());
+    /** Logs every change of signal / front app, to diagnose on the display. */
+    private void logState(boolean signal, boolean front) {
+        String s = "signal=" + signal + " (" + signalSource + ") tvInFront=" + front + " front=" + frontPackage + " overlay=" + (view != null);
+        if (!s.equals(lastLogged)) { lastLogged = s; Log.i(TAG, "state " + s); }
+    }
+
+    // MStar TV API (com.mstar.android.jar is on the boot class path). The TV app
+    // itself uses TvCommonManager.isSignalStable(currentInputSource); it reacts
+    // before BenQ's own no-signal text. ktc.status.signal is only a fallback: BenQ
+    // sets it to "0" on no signal but often does not set it back to "1".
+    private Object tvManager;
+    private Method getSource;
+    private Method isStable;
+    private boolean tvApiFailed;
+    private String signalSource = "";
+
+    private boolean signalPresent() {
+        if (!tvApiFailed) {
+            try {
+                if (tvManager == null) {
+                    Class<?> c = Class.forName("com.mstar.android.tv.TvCommonManager");
+                    tvManager = c.getMethod("getInstance").invoke(null);
+                    getSource = c.getMethod("getCurrentTvInputSource");
+                    isStable = c.getMethod("isSignalStable", int.class);
+                }
+                int src = (Integer) getSource.invoke(tvManager);
+                signalSource = "src " + src;
+                return (Boolean) isStable.invoke(tvManager, src);
+            } catch (Throwable t) {
+                tvApiFailed = true;
+                Log.w(TAG, "MStar TV API not usable, falling back to ktc.status.signal", t);
+            }
+        }
+        signalSource = "prop";
+        return !"0".equals(getProperty("ktc.status.signal"));
     }
 
     private void check() {
         if (intro != null) return; // The intro always plays to the end.
-        boolean noSignal = noSignalNow();
-        // Two polls in a row avoid a flash while the source switches.
+        long now = System.currentTimeMillis();
+        if (graceUntil > 0) {
+            // Just after the intro: hide as soon as HDMI is there, else show the text.
+            if (signalPresent()) {
+                graceUntil = 0;
+                removeView();
+                Log.i(TAG, "signal after intro");
+            } else if (now >= graceUntil) {
+                graceUntil = 0;
+                if (view != null) view.setText(text);
+                Log.i(TAG, "no signal after intro");
+            }
+            return;
+        }
+        boolean signal = signalPresent();
+        boolean front = isTvInFront();
+        logState(signal, front);
+        boolean noSignal = now < previewUntil || (!signal && front);
         if (noSignal) { noSignalCount++; signalCount = 0; } else { signalCount++; noSignalCount = 0; }
-        if (view == null && noSignalCount >= 2) showNoSignal();
-        else if (view != null && signalCount >= 1) removeView();
+        // Show at once (BenQ's text must not stay visible); hide only when the
+        // signal is there for two polls in a row (avoids flicker while switching).
+        if (view == null && noSignalCount >= 1) { showNoSignal(); Log.i(TAG, "no signal -> show"); }
+        else if (view != null && signalCount >= 2) { removeView(); Log.i(TAG, "signal -> hide"); }
 
         if (view != null && System.currentTimeMillis() >= nextShift) {
             view.setShift(random.nextInt(2 * SHIFT_PX + 1) - SHIFT_PX, random.nextInt(2 * SHIFT_PX + 1) - SHIFT_PX);
@@ -263,19 +333,34 @@ public class OverlayService extends Service {
      * "appops set com.benqpower.nosignal GET_USAGE_STATS allow").
      */
     private boolean isTvInFront() {
+        long now = System.currentTimeMillis();
+        if (now < nextFrontCheck) return tvInFront;
+        tvInFront = checkTvInFront();
+        nextFrontCheck = now + FRONT_CHECK_MS;
+        return tvInFront;
+    }
+
+    private boolean checkTvInFront() {
         ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
         List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
         if (procs != null && procs.size() > 1) {
+            StringBuilder fg = new StringBuilder();
+            boolean tv = false;
             for (ActivityManager.RunningAppProcessInfo p : procs) {
                 if (p.importance != ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) continue;
-                if (p.processName != null && p.processName.startsWith(TV_PACKAGE)) return true;
+                if (p.processName != null && p.processName.equals(getPackageName())) continue;
+                if (fg.length() > 0) fg.append(',');
+                fg.append(p.processName);
+                if (p.processName != null && p.processName.startsWith(TV_PACKAGE)) tv = true;
                 if (p.pkgList != null) {
-                    for (String pkg : p.pkgList) if (TV_PACKAGE.equals(pkg)) return true;
+                    for (String pkg : p.pkgList) if (TV_PACKAGE.equals(pkg)) tv = true;
                 }
             }
-            return false;
+            frontPackage = fg.toString();
+            return tv;
         }
-        return TV_PACKAGE.equals(foregroundFromEvents());
+        frontPackage = String.valueOf(foregroundFromEvents());
+        return TV_PACKAGE.equals(frontPackage);
     }
 
     private String foregroundFromEvents() {

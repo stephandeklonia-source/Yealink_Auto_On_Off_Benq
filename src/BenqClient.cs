@@ -53,29 +53,96 @@ namespace BenQPower
             return BuildSetFrame(displayId, '"', value);
         }
 
-        /// <summary>Volume frame (command 0x35 '5'), value 000-100.</summary>
-        public static string BuildVolumeFrame(string displayId, int volume)
-        {
-            int v = Math.Max(0, Math.Min(100, volume));
-            return BuildSetFrame(displayId, '5', v.ToString("000", CultureInfo.InvariantCulture));
-        }
-
-        /// <summary>Sets the display volume (0-100), up to 2 attempts.</summary>
+        /// <summary>
+        /// Sets the display volume (0-100). Over LAN the RM5501K has no absolute
+        /// volume command: "s5" only takes 200 (one step down) and 300 (one step
+        /// up), and "gf" (0x66) reads the volume. So: read, step, read again,
+        /// until the target is reached. Verified on the display (steps of 1).
+        /// Returns Ack when the display reports the target volume.
+        /// </summary>
         public SendResult SendVolume(int volume, string label)
         {
-            string frame = BuildVolumeFrame(_cfg.DisplayId, volume);
-            SendResult r = SendResult.NetworkError;
-            for (int attempt = 1; attempt <= 2; attempt++)
+            int target = Math.Max(0, Math.Min(100, volume));
+            string down = BuildSetFrame(_cfg.DisplayId, '5', "200");
+            string up = BuildSetFrame(_cfg.DisplayId, '5', "300");
+            int start = GetVolume();
+            if (start < 0)
             {
-                r = SendOnce(frame, label + " volume " + volume, attempt, 2);
-                if (r == SendResult.Ack || r == SendResult.Nak) break;
-                if (attempt < 2) Thread.Sleep(1000);
+                Logger.Warn("[" + label + "] Could not read the display volume; volume not changed.");
+                return SendResult.NoReply;
             }
-            if (r == SendResult.Ack) Logger.Info("Volume set to " + volume + ".");
-            else if (r == SendResult.Nak) Logger.Warn("Display rejected volume " + volume + " (reply '-').");
-            else if (r == SendResult.NoReply) Logger.Warn("No reply for volume " + volume + ".");
-            else Logger.Warn("Could not set volume " + volume + ".");
-            return r;
+            int current = start;
+            for (int i = 0; i < 110 && current != target; i++)
+            {
+                string reply = Exchange(current < target ? up : down);
+                if (reply == null || reply.Trim().EndsWith("-"))
+                {
+                    Logger.Warn("[" + label + "] Volume step rejected or unanswered at " + current + " (reply " + (reply == null ? "none" : Printable(reply)) + ").");
+                    return reply == null ? SendResult.NoReply : SendResult.Nak;
+                }
+                // The display acks at once but reports the new volume a moment later.
+                int next = -1;
+                for (int wait = 0; wait < 8; wait++)
+                {
+                    Thread.Sleep(150);
+                    next = GetVolume();
+                    if (next >= 0 && next != current) break;
+                }
+                if (next < 0 || next == current)
+                {
+                    Logger.Warn("[" + label + "] Volume does not change (stuck at " + current + ").");
+                    return SendResult.Nak;
+                }
+                current = next;
+            }
+            if (current == target)
+            {
+                Logger.Info("[" + label + "] Volume " + start + " -> " + target + ".");
+                return SendResult.Ack;
+            }
+            Logger.Warn("[" + label + "] Volume ended at " + current + " instead of " + target + ".");
+            return SendResult.Nak;
+        }
+
+        /// <summary>Reads the display volume ("801gf000" -> "801rf###"), or -1.</summary>
+        public int GetVolume()
+        {
+            string reply = Exchange(BuildFrame(_cfg.DisplayId, 'g', 'f', "000"));
+            if (reply == null) return -1;
+            int p = reply.IndexOf("rf", StringComparison.Ordinal);
+            int v;
+            if (p < 0 || reply.Length < p + 5
+                || !int.TryParse(reply.Substring(p + 2, 3), NumberStyles.None, CultureInfo.InvariantCulture, out v))
+                return -1;
+            return v;
+        }
+
+        /// <summary>One quiet connect/send/receive (no logging); the reply, or null on any failure.</summary>
+        private string Exchange(string frame)
+        {
+            TcpClient client = new TcpClient();
+            try
+            {
+                client.NoDelay = true;
+                IAsyncResult ar = client.BeginConnect(_cfg.DisplayHost, _cfg.DisplayPort, null, null);
+                if (!ar.AsyncWaitHandle.WaitOne(_cfg.ConnectTimeoutMs)) return null;
+                client.EndConnect(ar);
+                NetworkStream stream = client.GetStream();
+                stream.ReadTimeout = _cfg.ReplyTimeoutMs;
+                stream.WriteTimeout = _cfg.ConnectTimeoutMs;
+                byte[] data = Encoding.ASCII.GetBytes(frame);
+                stream.Write(data, 0, data.Length);
+                stream.Flush();
+                return ReadReply(stream);
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                client.Close();
+            }
         }
 
         /// <summary>Human-readable name of a video source value.</summary>
@@ -96,7 +163,13 @@ namespace BenQPower
 
         private static string BuildSetFrame(string displayId, char command, string value)
         {
-            string body = displayId + "s" + command + value + "\r";
+            return BuildFrame(displayId, 's', command, value);
+        }
+
+        /// <summary>[length][id][type][command][value][CR]; type 's' = set, 'g' = get.</summary>
+        private static string BuildFrame(string displayId, char type, char command, string value)
+        {
+            string body = displayId + type + command + value + "\r";
             // Length field counts every byte after itself (id..CR). For the
             // standard 2-char ID + 3-char value this is 8. Kept computed so a
             // mistake in the config shows up as an odd length in the log

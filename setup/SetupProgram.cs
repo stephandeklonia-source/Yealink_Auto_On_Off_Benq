@@ -27,6 +27,17 @@ namespace BenQPower.Setup
                 MessageBox.Show(e.Exception.Message, "BenQPower Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
             };
 
+            // "--update <stick>": silent update started by BenQPower.exe --usb-update (as SYSTEM).
+            if (args.Length >= 2 && string.Equals(args[0], "--update", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsAdministrator())
+                {
+                    Logger.Error("--update needs administrator rights.");
+                    return 1;
+                }
+                return SetupWizard.RunUnattendedUpdate(args[1]);
+            }
+
 #if !SETUP_UI_TEST
             // SETUP_UI_TEST: developer-only build without manifest to click through the UI.
             if (!IsAdministrator())

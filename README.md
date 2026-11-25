@@ -151,8 +151,10 @@ Copy it to the MCore4, sign in as an administrator and start it (it asks for ele
    startup*, see [Running as SYSTEM](#running-as-system)), *start now*, and *requireAck* (ticked
    automatically when the display confirmed both test commands with `+`).
    The wizard stops a running instance, copies `BenQPower.exe`, writes `config.json` (other
-   settings from an existing config are kept), sets the display **volume to 0** (command
-   `801s5000\r`; the room uses the Yealink speakers) and registers the scheduled task.
+   settings from an existing config are kept), sets the display **volume to 0** (the room
+   uses the Yealink speakers) and registers the scheduled task. Over LAN the RM5501K has no
+   absolute volume command: the wizard reads the volume (`801gf000\r` → `801rf###`) and steps
+   it down with `801s5200\r` (`801s5300\r` = up) until it reads 0.
 4. **Result**: success or failure with the full log.
 
 If the task already exists, page 1 also has *Remove existing installation*: it removes the
@@ -170,6 +172,31 @@ send the console display state there, but check it: after installing, let the ro
 look in the log for `Running as NT AUTHORITY\SYSTEM in session 0` followed by
 `Console display state: OFF` / `ON`. If those state lines do not appear, install for the user
 again (default).
+
+### Update with a USB stick (no admin log on)
+
+The setup also registers the task **BenQPowerUpdate** (runs as SYSTEM, on demand only; normal
+users may start it, not change it). The background app looks for a stick with the volume label
+**`BenQUpdate`** every 5 seconds; when one is inserted, it starts that task.
+
+1. Name the stick `BenQUpdate` and put on it (root folder): the **signed**
+   `BenQPowerSetup.exe`, and optionally `config.json`, `nosignal.apk`, `intro.zip`,
+   `bootanimation.zip`, `bootlogo.jpg` (and `platform-tools\` for a first ADB install).
+2. Insert it into the MCore4 while Teams Rooms is running. Wait about a minute.
+3. Take it out and read `BenQUpdate-<computer name>.txt` on the stick: *Update GELUKT* or
+   *Update MISLUKT* with the reason.
+
+What it does and does not do:
+
+* The setup on the stick only runs when its Authenticode signature is valid **and** from the
+  same signer as the installed `BenQPower.exe`. An unsigned or modified setup is refused.
+* The room settings stay: `displayHost`, `displayPort`, `displayId` and the task user come from
+  the existing installation. Everything else comes from `config.json` on the stick, if present.
+* Files on the stick replace the installed ones; `platform-tools` is only taken from the stick
+  when it is not installed yet. ADB maintenance pushes the new display files about 30 s later.
+* The same stick content is applied once (fingerprint in `<install>\update\applied.txt`).
+  A stick that is already in when the app starts is ignored: take it out and in again.
+* Rooms installed with an older setup need one manual install with this setup first.
 
 ## Display maintenance over ADB
 
@@ -387,6 +414,8 @@ BenQPower.exe --install [user]     register the "At log on" scheduled task
                                    (user SYSTEM: "At startup" as SYSTEM instead)
 BenQPower.exe --uninstall          remove the scheduled task
 BenQPower.exe --maintain           run the ADB display maintenance once
+BenQPower.exe --usb-update         install a signed update from the BenQUpdate stick
+                                   (normally started by the BenQPowerUpdate task, as SYSTEM)
 BenQPower.exe --config <path>      use a specific config file (works with all modes)
 BenQPower.exe --help
 ```
@@ -401,7 +430,8 @@ src/BenqClient.cs       frame builder, TCP send, reply parsing, retries
 src/Config.cs           config.json loading (DataContractJsonSerializer) and validation
 src/Logger.cs           rotating file log
 src/DisplayMaintenance.cs  adb.exe wrapper and display maintenance (clock, time zone, apps)
-src/TaskInstaller.cs    scheduled task XML + schtasks.exe
+src/TaskInstaller.cs    scheduled task XML + schtasks.exe (main task and BenQPowerUpdate)
+src/UsbUpdate.cs        BenQUpdate stick watcher, signature check, update result on the stick
 setup/SetupProgram.cs   entry point of BenQPowerSetup.exe (admin check)
 setup/SetupWizard.cs    WinForms wizard: settings, test, install, uninstall
 setup/setup.manifest    requireAdministrator manifest for the setup

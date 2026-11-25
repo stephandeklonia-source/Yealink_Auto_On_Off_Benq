@@ -44,11 +44,12 @@ namespace BenQPower
                 else if (a == "--install") { mode = "install"; if (i + 1 < args.Length && !args[i + 1].StartsWith("--")) modeArg = args[++i]; }
                 else if (a == "--uninstall") { mode = "uninstall"; }
                 else if (a == "--maintain") { mode = "maintain"; }
+                else if (a == "--usb-update") { mode = "usbupdate"; }
                 else if (a == "--help" || a == "-h" || a == "/?") { mode = "help"; }
                 else { mode = "help"; modeArg = "Unknown argument: " + args[i]; break; }
             }
 
-            bool interactive = mode != "run";
+            bool interactive = mode != "run" && mode != "usbupdate";
             if (interactive)
             {
                 // This is a WinExe; attach to the calling cmd/PowerShell window so
@@ -72,6 +73,11 @@ namespace BenQPower
                         return TaskInstaller.Install(modeArg, configPath);
                     case "uninstall":
                         return TaskInstaller.Uninstall();
+                    case "usbupdate":
+                        // Runs as SYSTEM from the BenQPowerUpdate task; needs no config.
+                        Logger.Info("BenQPower " + Assembly.GetExecutingAssembly().GetName().Version + " (usb-update) as "
+                            + System.Security.Principal.WindowsIdentity.GetCurrent().Name);
+                        return UsbUpdate.Run();
                 }
 
                 Config cfg = Config.Load(configPath);
@@ -147,6 +153,7 @@ namespace BenQPower
                     Logger.Info("ADB maintenance scheduled: first run in 30 s, then every " + cfg.AdbCheckMinutes + " min.");
                 }
 
+                using (UsbUpdate.Watcher usb = new UsbUpdate.Watcher())
                 using (PowerController controller = new PowerController(cfg))
                 using (PowerWindow window = new PowerWindow(controller))
                 {
@@ -171,6 +178,8 @@ namespace BenQPower
             Console.WriteLine("                                   (default: current user, e.g. Skype; SYSTEM = at startup as SYSTEM)");
             Console.WriteLine("  " + exe + " --uninstall          remove the scheduled task");
             Console.WriteLine("  " + exe + " --maintain           run the ADB display maintenance once (clock, apps)");
+            Console.WriteLine("  " + exe + " --usb-update         install a signed update from a stick named " + UsbUpdate.VolumeLabel);
+            Console.WriteLine("                                   (normally started by the BenQPowerUpdate task)");
             Console.WriteLine("  " + exe + " --config <path>      use this config file instead of the default");
             Console.WriteLine();
             Console.WriteLine("Config search order: <exe folder>\\config.json, %ProgramData%\\BenQPower\\config.json");

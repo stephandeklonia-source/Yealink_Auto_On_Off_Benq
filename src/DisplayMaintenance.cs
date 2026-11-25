@@ -667,7 +667,9 @@ namespace BenQPower
             }
             else
             {
-                AdbResult r = _adb.Run("-s " + _adb.Serial + " install -r \"" + apk + "\"", 60000);
+                // -d: the APK next to BenQPower.exe always wins, also when it is older
+                // (going back to a previous version).
+                AdbResult r = _adb.Run("-s " + _adb.Serial + " install -r -d \"" + apk + "\"", 60000);
                 string outp = OneLine(r.Output);
                 if (outp.IndexOf("INCONSISTENT_CERTIFICATES") >= 0 || outp.IndexOf("UPDATE_INCOMPATIBLE") >= 0)
                 {

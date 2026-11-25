@@ -664,7 +664,7 @@ namespace BenQPower.Setup
 
         private static string FindNextToSetup(string name)
         {
-            string p = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name);
+            string p = Path.Combine(SourceDir, name);
             return File.Exists(p) ? p : null;
         }
 
@@ -1004,6 +1004,109 @@ namespace BenQPower.Setup
             });
         }
 
+        // ------------------------------------------------------------------ USB update
+
+        /// <summary>Folder with the update files: the USB stick in update mode, else the setup folder.</summary>
+        private static string _sourceDir;
+
+        private static string SourceDir
+        {
+            get { return _sourceDir ?? AppDomain.CurrentDomain.BaseDirectory; }
+        }
+
+        /// <summary>
+        /// Silent update from a BenQUpdate stick (BenQPowerSetup.exe --update E:\).
+        /// Keeps the task user and the room settings (displayHost, displayPort,
+        /// displayId) of the existing installation; everything else comes from
+        /// config.json on the stick when there is one. Files on the stick
+        /// (nosignal.apk, intro.zip, bootanimation.zip, bootlogo.jpg) replace the
+        /// installed ones. platform-tools is only taken from the stick when it is
+        /// not installed yet. The result is written to the stick.
+        /// </summary>
+        public static int RunUnattendedUpdate(string sourceDir)
+        {
+            _sourceDir = sourceDir;
+            Logger.Info("USB update from " + sourceDir);
+
+            // The update task runs this setup from <install>\update.
+            string dir = Path.GetDirectoryName(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'));
+            if (!File.Exists(Path.Combine(dir, "BenQPower.exe"))) dir = DefaultInstallDir;
+
+            bool ok = false;
+            string message;
+            try
+            {
+                string user = TaskInstaller.GetTaskUser();
+                string installedPath = Path.Combine(dir, "config.json");
+                string stickPath = Path.Combine(sourceDir, "config.json");
+                Config installed = File.Exists(installedPath) ? Config.Load(installedPath) : null;
+
+                if (user == null || installed == null)
+                {
+                    message = "BenQPower is op deze pc nog niet (volledig) geinstalleerd in " + dir
+                        + ". Installeer eenmalig met BenQPowerSetup.exe als administrator.";
+                }
+                else
+                {
+                    Config c = installed;
+                    if (File.Exists(stickPath))
+                    {
+                        c = Config.Load(stickPath);
+                        c.DisplayHost = installed.DisplayHost;
+                        c.DisplayPort = installed.DisplayPort;
+                        c.DisplayId = installed.DisplayId;
+                        Logger.Info("Using config.json from the stick (room settings kept).");
+                    }
+                    c.AdbPath = @"platform-tools\adb.exe";
+                    if (string.IsNullOrEmpty(c.BootSound)) c.BootSound = "off";
+
+                    string adbSource = null;
+                    if (c.AdbEnabled)
+                    {
+                        string inst = Path.Combine(Path.Combine(dir, "platform-tools"), "adb.exe");
+                        string stick = Path.Combine(Path.Combine(sourceDir, "platform-tools"), "adb.exe");
+                        adbSource = File.Exists(inst) ? inst : (File.Exists(stick) ? stick : null);
+                        c.AdbEnabled = adbSource != null;
+                        if (OnStickOrInstalled("bootanimation.zip", dir)) c.BootAnimation = "bootanimation.zip";
+                        if (OnStickOrInstalled("bootlogo.jpg", dir)) c.BootLogo = "bootlogo.jpg";
+                        if (OnStickOrInstalled("nosignal.apk", dir)) c.NoSignalApp = "nosignal.apk";
+                        if (OnStickOrInstalled("intro.zip", dir)) c.IntroFrames = "intro.zip";
+                    }
+
+                    ok = Install(dir, user, c, true, adbSource);
+                    message = ok
+                        ? "BenQPower " + Assembly.GetExecutingAssembly().GetName().Version + " geinstalleerd in " + dir
+                          + " (taak voor " + user + ").\r\nBijgewerkt van de stick: " + StickFiles(sourceDir)
+                          + "\r\nHet scherm wordt binnen ongeveer een minuut via ADB bijgewerkt."
+                        : "De installatie is niet gelukt; zie het log.";
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("USB update failed", ex);
+                message = "Fout: " + ex.Message;
+            }
+
+            if (ok) UsbUpdate.WriteApplied(dir, UsbUpdate.Fingerprint(sourceDir));
+            else TaskInstaller.Run(); // Make sure the (old) app runs again.
+            UsbUpdate.WriteResult(sourceDir, ok, message);
+            Logger.Info("USB update " + (ok ? "finished" : "FAILED") + ": " + message);
+            return ok ? 0 : 1;
+        }
+
+        private static bool OnStickOrInstalled(string name, string dir)
+        {
+            return FindNextToSetup(name) != null || File.Exists(Path.Combine(dir, name));
+        }
+
+        private static string StickFiles(string root)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (string name in UsbUpdate.UpdateFiles)
+                if (File.Exists(Path.Combine(root, name))) sb.Append(sb.Length > 0 ? ", " : "").Append(name);
+            return sb.ToString();
+        }
+
         private static bool Install(string dir, string user, Config c, bool startNow, string adbSource)
         {
             Logger.Info("Installing to " + dir + " for user " + user);
@@ -1068,9 +1171,22 @@ namespace BenQPower.Setup
             {
                 if (s != null)
                 {
-                    using (FileStream f = new FileStream(target, FileMode.Create, FileAccess.Write))
-                        s.CopyTo(f);
-                    return;
+                    // The old exe may stay locked for a moment after it was stopped.
+                    for (int attempt = 1; ; attempt++)
+                    {
+                        try
+                        {
+                            using (FileStream f = new FileStream(target, FileMode.Create, FileAccess.Write))
+                                s.CopyTo(f);
+                            return;
+                        }
+                        catch (IOException)
+                        {
+                            if (attempt >= 10) throw;
+                            Thread.Sleep(1000);
+                            s.Position = 0;
+                        }
+                    }
                 }
             }
             string side = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "BenQPower.exe");
