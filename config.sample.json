@@ -24,6 +24,7 @@
 
   "updateEnabled": false,
   "updateManifestUrl": "https://github.com/stephandeklonia-source/Yealink_Auto_On_Off_Benq/releases/latest/download/update.json",
+  "updateTimeOfDay": "22:30",
   "updateCheckHours": 24,
   "updateInitialDelayMinutes": 5
 }

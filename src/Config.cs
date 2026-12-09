@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
@@ -94,7 +95,18 @@ namespace BenQPower
         [DataMember(Name = "updateManifestUrl")]
         public string UpdateManifestUrl;
 
-        /// <summary>Hours between update checks (1..720).</summary>
+        /// <summary>
+        /// Local time of the daily update check, "HH:mm" (e.g. "22:30", outside
+        /// meeting hours). Empty = use updateCheckHours/updateInitialDelayMinutes.
+        /// </summary>
+        [DataMember(Name = "updateTimeOfDay")]
+        public string UpdateTimeOfDay;
+
+        /// <summary>Parsed UpdateTimeOfDay, or null when the interval mode is used.</summary>
+        [IgnoreDataMember]
+        public TimeSpan? UpdateTime;
+
+        /// <summary>Hours between update checks (1..720), used when updateTimeOfDay is empty.</summary>
         [DataMember(Name = "updateCheckHours")]
         public int UpdateCheckHours;
 
@@ -203,6 +215,7 @@ namespace BenQPower
             LogKeepFiles = 5;
             UpdateEnabled = false;
             UpdateManifestUrl = "https://github.com/stephandeklonia-source/Yealink_Auto_On_Off_Benq/releases/latest/download/update.json";
+            UpdateTimeOfDay = "22:30";
             UpdateCheckHours = 24;
             UpdateInitialDelayMinutes = 5;
         }
@@ -228,6 +241,14 @@ namespace BenQPower
             if (OnDelaySeconds < 0) OnDelaySeconds = 0;
             UpdateCheckHours = Math.Max(1, Math.Min(720, UpdateCheckHours));
             UpdateInitialDelayMinutes = Math.Max(1, Math.Min(1440, UpdateInitialDelayMinutes));
+            UpdateTime = null;
+            if (!string.IsNullOrEmpty(UpdateTimeOfDay))
+            {
+                TimeSpan t;
+                if (!TimeSpan.TryParseExact(UpdateTimeOfDay, @"hh\:mm", CultureInfo.InvariantCulture, out t))
+                    throw new InvalidDataException("updateTimeOfDay must be \"HH:mm\" (24-hour), e.g. \"22:30\": " + UpdateTimeOfDay);
+                UpdateTime = t;
+            }
             CheckValue("onValue", OnValue);
             CheckValue("offValue", OffValue);
         }
@@ -256,7 +277,11 @@ namespace BenQPower
             sb.Append(" sendStateOnStartup=").Append(SendStateOnStartup);
             sb.Append(" sendOffOnSuspend=").Append(SendOffOnSuspend);
             sb.Append(" updateEnabled=").Append(UpdateEnabled);
-            if (UpdateEnabled) sb.Append(" updateEvery=").Append(UpdateCheckHours).Append('h');
+            if (UpdateEnabled)
+            {
+                if (UpdateTime.HasValue) sb.Append(" updateAt=").Append(UpdateTimeOfDay);
+                else sb.Append(" updateEvery=").Append(UpdateCheckHours).Append('h');
+            }
             return sb.ToString();
         }
     }

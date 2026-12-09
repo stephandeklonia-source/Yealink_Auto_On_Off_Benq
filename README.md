@@ -95,8 +95,9 @@ the first build. JSON does not allow comments, so the fields are explained here:
 | `logMaxSizeKb` / `logKeepFiles` | `1024` / `5` | Rotation: `log.txt` → `log.1.txt` … `log.5.txt`. |
 | `updateEnabled` | `false` | Check for updates periodically and install them. See [Self-update](#self-update). |
 | `updateManifestUrl` | latest GitHub release of this repo | HTTPS URL of the signed `update.json`. `update.json.sig` must be next to it. |
-| `updateCheckHours` | `24` | Hours between checks (1–720). |
-| `updateInitialDelayMinutes` | `5` | First check this many minutes after start (1–1440). |
+| `updateTimeOfDay` | `"22:30"` | Daily check at this local time (`HH:mm`, 24-hour), outside meeting hours. Empty = use the interval below. |
+| `updateCheckHours` | `24` | Hours between checks (1–720), only when `updateTimeOfDay` is empty. |
+| `updateInitialDelayMinutes` | `5` | First check this many minutes after start (1–1440), only when `updateTimeOfDay` is empty. |
 
 Use `--config <path>` to load a different file.
 
@@ -235,7 +236,7 @@ to every room. That is why:
 
 ### Install flow
 
-1. Every `updateCheckHours` it downloads `update.json` + `.sig` and verifies the signature.
+1. Every day at `updateTimeOfDay` (default 22:30 local time) it downloads `update.json` + `.sig` and verifies the signature.
 2. If the version is newer, it downloads the exe and checks the SHA-256 and the assembly version.
 3. It renames the running `BenQPower.exe` to `BenQPower.exe.old` (Windows allows renaming a
    running exe) and moves the new file into place.
@@ -279,7 +280,8 @@ bin\BenQPower.exe --keygen C:\BenQPowerKeys
    `BenQPower.exe`, `update.json` and `update.json.sig`. Publish it as the **latest** release.
    Do not mark it as a pre-release, because `releases/latest` skips pre-releases.
 
-Rooms pick it up within `updateCheckHours`. To force it on one room PC, run
+Rooms pick it up at the next `updateTimeOfDay` (22:30). If the PC was asleep at that time,
+the check runs as soon as it wakes up. To force it on one room PC, run
 `BenQPower.exe --update` from a prompt (the background instance restarts into the new exe at
 its next check). Run `BenQPower.exe --check-update` to only see whether an update is available.
 

@@ -373,14 +373,21 @@ namespace BenQPower
     }
 
     /// <summary>
-    /// Periodic update check in the background app. When a verified update has
-    /// been installed it starts the new version and asks the UI thread to exit.
+    /// Update check in the background app: daily at a fixed local time
+    /// (updateTimeOfDay, e.g. "22:30") or, if that is empty, every
+    /// updateCheckHours. A one-minute tick compares against the wall clock, so
+    /// a check that was due while the PC slept runs right after resume.
+    /// When a verified update has been installed it starts the new version
+    /// and asks the UI thread to exit.
     /// </summary>
     public sealed class UpdateScheduler : IDisposable
     {
+        private const int TickMs = 60 * 1000;
+
         private readonly Config _cfg;
         private readonly Action _requestExit;
         private readonly Timer _timer;
+        private DateTime _nextDue;
         private int _busy;
         private bool _done;
 
@@ -388,16 +395,52 @@ namespace BenQPower
         {
             _cfg = cfg;
             _requestExit = requestExit;
-            long initial = (long)_cfg.UpdateInitialDelayMinutes * 60 * 1000;
-            long period = (long)_cfg.UpdateCheckHours * 3600 * 1000;
-            _timer = new Timer(OnTick, null, initial, period);
-            Logger.Info("Self-update enabled: first check in " + _cfg.UpdateInitialDelayMinutes
-                + " min, then every " + _cfg.UpdateCheckHours + " h.");
+            DateTime now = DateTime.Now;
+            if (_cfg.UpdateTime.HasValue)
+            {
+                _nextDue = NextDailyTime(now, _cfg.UpdateTime.Value);
+                Logger.Info("Self-update enabled: daily at " + _cfg.UpdateTimeOfDay + ", next check " + Format(_nextDue) + ".");
+            }
+            else
+            {
+                _nextDue = now.AddMinutes(_cfg.UpdateInitialDelayMinutes);
+                Logger.Info("Self-update enabled: first check " + Format(_nextDue) + ", then every " + _cfg.UpdateCheckHours + " h.");
+            }
+            _timer = new Timer(OnTick, null, TickMs, TickMs);
+        }
+
+        private static DateTime NextDailyTime(DateTime now, TimeSpan timeOfDay)
+        {
+            DateTime today = now.Date + timeOfDay;
+            return today > now ? today : today.AddDays(1);
+        }
+
+        private static string Format(DateTime t)
+        {
+            return t.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
         }
 
         private void OnTick(object state)
         {
-            if (_done || Interlocked.Exchange(ref _busy, 1) == 1) return;
+            if (_done || DateTime.Now < _nextDue) return;
+            if (Interlocked.Exchange(ref _busy, 1) == 1) return;
+            try
+            {
+                DateTime now = DateTime.Now;
+                _nextDue = _cfg.UpdateTime.HasValue
+                    ? NextDailyTime(now, _cfg.UpdateTime.Value)
+                    : now.AddHours(_cfg.UpdateCheckHours);
+                RunCheck();
+                if (!_done) Logger.Info("Next update check " + Format(_nextDue) + ".");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _busy, 0);
+            }
+        }
+
+        private void RunCheck()
+        {
             try
             {
                 Updater.CleanupOld();
@@ -426,10 +469,6 @@ namespace BenQPower
             catch (Exception ex)
             {
                 Logger.Error("Update failed (will retry at the next check)", ex);
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _busy, 0);
             }
         }
 
