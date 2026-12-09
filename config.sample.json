@@ -19,6 +19,7 @@
 
   "sendStateOnStartup": true,
   "sendOffOnSuspend": true,
+  "inputDiagnostics": false,
 
   "adbEnabled": false,
   "adbPath": "platform-tools\\adb.exe",
@@ -27,7 +28,8 @@
   "timeZone": "Europe/Amsterdam",
   "use24HourClock": true,
   "maxClockDriftSeconds": 60,
-  "disablePackages": ["com.ecloud.eshare.server", "com.ecloud.eairplay", "com.ecloud.emedia"],
+  "disablePackages": ["com.ecloud.eshare.server", "com.ecloud.eairplay", "com.ecloud.emedia",
+                      "com.benq.ifp.ezwrite_lite/.service.BootReceiver"],
   "bootAnimation": "",
   "bootLogo": "",
   "bootSound": "",

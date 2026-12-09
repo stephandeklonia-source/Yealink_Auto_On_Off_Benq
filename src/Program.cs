@@ -157,8 +157,16 @@ namespace BenQPower
                 using (PowerController controller = new PowerController(cfg))
                 using (PowerWindow window = new PowerWindow(controller))
                 {
+                    InputMonitor input = null;
+                    if (cfg.InputDiagnostics)
+                    {
+                        try { input = new InputMonitor(window.Handle); window.Input = input; }
+                        catch (Exception ex) { Logger.Warn("Input diagnostics not available: " + ex.Message); }
+                    }
                     Logger.Info("Running. Waiting for display state changes.");
                     Application.Run(new ApplicationContext());
+                    window.Input = null;
+                    if (input != null) input.Dispose();
                 }
                 if (maintenanceTimer != null) maintenanceTimer.Dispose();
                 Logger.Info("Stopped.");

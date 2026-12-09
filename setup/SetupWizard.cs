@@ -484,6 +484,7 @@ namespace BenQPower.Setup
             c.RequireAck = _baseConfig.RequireAck;
             c.SendStateOnStartup = _baseConfig.SendStateOnStartup;
             c.SendOffOnSuspend = _baseConfig.SendOffOnSuspend;
+            c.InputDiagnostics = _baseConfig.InputDiagnostics;
             c.LogDirectory = _baseConfig.LogDirectory;
             c.LogMaxSizeKb = _baseConfig.LogMaxSizeKb;
             c.LogKeepFiles = _baseConfig.LogKeepFiles;
@@ -570,7 +571,8 @@ namespace BenQPower.Setup
             sb.Append("  \"replyTimeoutMs\": ").Append(Num(c.ReplyTimeoutMs)).Append(",\r\n");
             sb.Append("  \"requireAck\": ").Append(c.RequireAck ? "true" : "false").Append(",\r\n\r\n");
             sb.Append("  \"sendStateOnStartup\": ").Append(c.SendStateOnStartup ? "true" : "false").Append(",\r\n");
-            sb.Append("  \"sendOffOnSuspend\": ").Append(c.SendOffOnSuspend ? "true" : "false").Append(",\r\n\r\n");
+            sb.Append("  \"sendOffOnSuspend\": ").Append(c.SendOffOnSuspend ? "true" : "false").Append(",\r\n");
+            sb.Append("  \"inputDiagnostics\": ").Append(c.InputDiagnostics ? "true" : "false").Append(",\r\n\r\n");
             sb.Append("  \"adbEnabled\": ").Append(c.AdbEnabled ? "true" : "false").Append(",\r\n");
             sb.Append("  \"adbPath\": ").Append(JsonString(c.AdbPath)).Append(",\r\n");
             sb.Append("  \"adbPort\": ").Append(Num(c.AdbPort)).Append(",\r\n");

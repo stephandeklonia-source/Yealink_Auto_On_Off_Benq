@@ -164,6 +164,10 @@ namespace BenQPower
         [DataMember(Name = "sendOffOnSuspend")]
         public bool SendOffOnSuspend;
 
+        /// <summary>Diagnostics: log every burst of input (touch, mouse, keyboard, injected).</summary>
+        [DataMember(Name = "inputDiagnostics")]
+        public bool InputDiagnostics;
+
         /// <summary>Log directory. Environment variables are expanded. Default %ProgramData%\BenQPower.</summary>
         [DataMember(Name = "logDirectory")]
         public string LogDirectory;
@@ -356,9 +360,13 @@ namespace BenQPower
                 if (string.IsNullOrEmpty(p)) continue;
                 foreach (char ch in p)
                 {
-                    if (!(char.IsLetterOrDigit(ch) || ch == '.' || ch == '_'))
+                    // "package" or "package/.Component" (one slash, no shell characters).
+                    if (!(char.IsLetterOrDigit(ch) || ch == '.' || ch == '_' || ch == '/'))
                         throw new InvalidDataException("disablePackages contains an invalid package name: " + p);
                 }
+                int slash = p.IndexOf('/');
+                if (slash == 0 || (slash > 0 && (p.IndexOf('/', slash + 1) >= 0 || slash == p.Length - 1)))
+                    throw new InvalidDataException("disablePackages contains an invalid component name: " + p);
             }
         }
 
@@ -368,10 +376,15 @@ namespace BenQPower
                 throw new InvalidDataException(name + " must be exactly three characters, e.g. \"001\": " + value);
         }
 
-        /// <summary>The screen-sharing suite on the RM5501K (EShare = InstaQShare, EAirPlay, EDLNA).</summary>
+        /// <summary>
+        /// The screen-sharing suite on the RM5501K (EShare = InstaQShare, EAirPlay,
+        /// EDLNA), and EZWrite's boot receiver, which opens the whiteboard app
+        /// instead of HDMI after every power-up.
+        /// </summary>
         public static string[] DefaultDisablePackages()
         {
-            return new string[] { "com.ecloud.eshare.server", "com.ecloud.eairplay", "com.ecloud.emedia" };
+            return new string[] { "com.ecloud.eshare.server", "com.ecloud.eairplay", "com.ecloud.emedia",
+                "com.benq.ifp.ezwrite_lite/.service.BootReceiver" };
         }
 
         /// <summary>adb.exe with relative paths resolved against the folder of the running exe.</summary>
@@ -447,6 +460,7 @@ namespace BenQPower
             sb.Append(" requireAck=").Append(RequireAck);
             sb.Append(" sendStateOnStartup=").Append(SendStateOnStartup);
             sb.Append(" sendOffOnSuspend=").Append(SendOffOnSuspend);
+            if (InputDiagnostics) sb.Append(" inputDiagnostics=on");
             sb.Append(" adb=").Append(AdbEnabled ? "every " + AdbCheckMinutes + "min tz=" + TimeZone + " 24h=" + Use24HourClock
                 + " disable=" + string.Join(",", DisablePackages ?? new string[0])
                 + " bootAnimation=" + (string.IsNullOrEmpty(BootAnimation) ? "unchanged" : BootAnimation)

@@ -396,13 +396,22 @@ namespace BenQPower
 
         private bool CheckPackages(bool root)
         {
-            if (_cfg.DisablePackages == null || _cfg.DisablePackages.Length == 0) return true;
+            // EZWrite's boot receiver is always disabled, also with an older config.json:
+            // it opens the whiteboard app instead of HDMI after every power-up.
+            System.Collections.Generic.List<string> list = new System.Collections.Generic.List<string>();
+            if (_cfg.DisablePackages != null) list.AddRange(_cfg.DisablePackages);
+            if (!list.Contains(EzWriteBootReceiver)) list.Add(EzWriteBootReceiver);
             string installed = _adb.Shell("pm list packages").Output ?? "";
             string disabled = _adb.Shell("pm list packages -d").Output ?? "";
             bool ok = true;
-            foreach (string pkg in _cfg.DisablePackages)
+            foreach (string pkg in list)
             {
                 if (string.IsNullOrEmpty(pkg)) continue;
+                if (pkg.IndexOf('/') > 0)
+                {
+                    if (!CheckComponent(pkg, installed, root)) ok = false;
+                    continue;
+                }
                 if (pkg == ControlPackage)
                 {
                     Logger.Warn("ADB: refusing to disable " + pkg + ": it provides the LAN control port.");
@@ -430,6 +439,46 @@ namespace BenQPower
                 else { Logger.Warn("ADB: could not disable " + pkg + ": " + OneLine(r.Output)); ok = false; }
             }
             return ok;
+        }
+
+        /// <summary>
+        /// Disables one component ("package/.Class"), e.g. EZWrite's BootReceiver,
+        /// which otherwise opens the whiteboard app over HDMI after every power-up.
+        /// The app itself stays usable.
+        /// </summary>
+        public const string EzWriteBootReceiver = "com.benq.ifp.ezwrite_lite/.service.BootReceiver";
+
+        private bool CheckComponent(string component, string installed, bool root)
+        {
+            int slash = component.IndexOf('/');
+            string pkg = component.Substring(0, slash);
+            string cls = component.Substring(slash + 1);
+            if (cls.StartsWith(".")) cls = pkg + cls;
+            if (!ContainsPackage(installed, pkg))
+            {
+                Logger.Info("ADB: " + pkg + " is not installed.");
+                return true;
+            }
+            string dump = _adb.Shell("dumpsys package " + pkg).Output ?? "";
+            int d = dump.IndexOf("disabledComponents:", StringComparison.Ordinal);
+            if (d >= 0 && dump.IndexOf(cls, d, StringComparison.Ordinal) >= 0)
+            {
+                Logger.Info("ADB: " + component + " is disabled.");
+                return true;
+            }
+            if (!root)
+            {
+                Logger.Warn("ADB: " + component + " is enabled, but disabling it needs root.");
+                return false;
+            }
+            AdbResult r = _adb.Shell("pm disable " + pkg + "/" + cls);
+            if ((r.Output ?? "").Contains("disabled"))
+            {
+                Logger.Info("ADB: disabled " + component + ".");
+                return true;
+            }
+            Logger.Warn("ADB: could not disable " + component + ": " + OneLine(r.Output));
+            return false;
         }
 
         private const string BootAnimationPath = "/system/media/bootanimation.zip";

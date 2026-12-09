@@ -108,7 +108,7 @@ the first build. JSON does not allow comments, so the fields are explained here:
 | `timeZone` | `Europe/Amsterdam` | Time zone of the display. Empty = do not touch. |
 | `use24HourClock` | `true` | Force the 24-hour clock. |
 | `maxClockDriftSeconds` | `60` | The display clock is set to the PC clock when it differs more than this. |
-| `disablePackages` | EShare, EAirPlay, EDLNA | Android apps that must stay disabled. `com.example.mda_tv` is always refused (it serves port 4660). |
+| `disablePackages` | EShare, EAirPlay, EDLNA, EZWrite boot receiver | Android apps (`package`) or single components (`package/.Class`) that must stay disabled. `com.example.mda_tv` is always refused (it serves port 4660). `com.benq.ifp.ezwrite_lite/.service.BootReceiver` is always disabled: it opens the EZWrite whiteboard instead of HDMI about a minute after every power-up. EZWrite itself stays usable. |
 | `bootAnimation` | `""` | Boot animation zip to keep on the display, relative to the exe folder. Empty = do not touch. |
 | `bootLogo` | `""` | First boot logo (`/tvconfig/boot0.jpg`), 1920x1080 baseline JPEG. Empty = do not touch. |
 | `bootSound` | `""` | Start-up jingle: `"off"`, `"on"` or `""` (do not touch). |
@@ -126,6 +126,7 @@ the first build. JSON does not allow comments, so the fields are explained here:
 | `requireAck` | `false` | `true`: a missing reply counts as a failure and is retried. Turn this on once you know the RM5501K replies. |
 | `sendStateOnStartup` | `true` | Send the current state when the app starts. |
 | `sendOffOnSuspend` | `true` | Send "off" right away when Windows suspends. |
+| `inputDiagnostics` | `false` | Diagnostics: log every burst of input in the session with its source: `touch` (HID digitizer, e.g. the MTouch), `mouse`, `mouse-from-touch`, `mouse-injected` / `keyboard-injected` (software, no device) and `no-raw-input`. Used to see whether the Yealink motion sensor wakes the room with simulated input, before a "screen on only after a touch" option is built. Only works when the task runs as the user, not as SYSTEM. |
 | `logDirectory` | `%ProgramData%\BenQPower` | Log folder (environment variables are expanded). |
 | `logMaxSizeKb` / `logKeepFiles` | `1024` / `5` | Rotation: `log.txt` → `log.1.txt` … `log.5.txt`. |
 

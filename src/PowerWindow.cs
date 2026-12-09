@@ -56,10 +56,19 @@ namespace BenQPower
             Logger.Info("Registered for GUID_CONSOLE_DISPLAY_STATE on hwnd 0x" + Handle.ToString("X"));
         }
 
+        /// <summary>Optional input diagnostics; receives WM_INPUT.</summary>
+        public InputMonitor Input;
+
         protected override void WndProc(ref Message m)
         {
             try
             {
+                InputMonitor input = Input;
+                if (input != null && input.HandleMessage(m.Msg, m.LParam))
+                {
+                    base.WndProc(ref m); // DefWindowProc frees the raw input buffer.
+                    return;
+                }
                 if (m.Msg == WM_POWERBROADCAST)
                 {
                     int evt = m.WParam.ToInt32();
