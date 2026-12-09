@@ -20,6 +20,12 @@ namespace BenQPower
         private static int _keepFiles = 5;
         private static bool _echoToConsole;
 
+        /// <summary>
+        /// Raised for every formatted log line (used by the setup wizard to show
+        /// progress). Called on the logging thread; handlers must not throw.
+        /// </summary>
+        public static event Action<string> LineWritten;
+
         public static string LogPath
         {
             get { return _path; }
@@ -67,16 +73,24 @@ namespace BenQPower
                 {
                     try { Console.WriteLine(line); } catch { }
                 }
-                if (_path == null) return;
-                try
+                if (_path != null)
                 {
-                    RotateIfNeeded();
-                    File.AppendAllText(_path, line + Environment.NewLine, Encoding.UTF8);
+                    try
+                    {
+                        RotateIfNeeded();
+                        File.AppendAllText(_path, line + Environment.NewLine, Encoding.UTF8);
+                    }
+                    catch
+                    {
+                        // Ignore: disk full, permissions, file locked by an editor, etc.
+                    }
                 }
-                catch
-                {
-                    // Ignore: disk full, permissions, file locked by an editor, etc.
-                }
+            }
+
+            Action<string> handler = LineWritten;
+            if (handler != null)
+            {
+                try { handler(level.Trim() + "  " + message); } catch { }
             }
         }
 

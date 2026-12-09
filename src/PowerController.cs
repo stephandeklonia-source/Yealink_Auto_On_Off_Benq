@@ -224,6 +224,12 @@ namespace BenQPower
                 string value = target == PowerState.On ? _cfg.OnValue : _cfg.OffValue;
                 string label = target == PowerState.On ? "on" : "off";
                 bool ok;
+                if (target == PowerState.On && _cfg.IntroEnabled)
+                {
+                    // Start the intro while the backlight is still off; "on" follows right after.
+                    try { new DisplayMaintenance(_cfg).StartIntro(); }
+                    catch (Exception ex) { Logger.Warn("Intro failed: " + ex.Message); }
+                }
                 try
                 {
                     ok = _client.SendPowerWithRetry(value, label, _cfg.RetryCount, delegate

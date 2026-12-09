@@ -24,6 +24,7 @@ namespace BenQPower
     ///   BenQPower.exe --update              check for, verify and install an update now
     ///   BenQPower.exe --check-update        only report whether an update is available
     ///   BenQPower.exe --keygen <dir>        create the update signing key pair (maintainer)
+    ///   BenQPower.exe --keygen-asset <dir>  create the display-file encryption key (maintainer)
     ///   BenQPower.exe --make-release <exe> <privateKey.xml> [url]
     ///                                       write signed update.json for a release (maintainer)
     ///   BenQPower.exe --config <path> ...   use a specific config file
@@ -52,10 +53,13 @@ namespace BenQPower
                 else if (a == "--test") { mode = "test"; modeArg = i + 1 < args.Length ? args[++i].ToLowerInvariant() : null; }
                 else if (a == "--install") { mode = "install"; if (i + 1 < args.Length && !args[i + 1].StartsWith("--")) modeArg = args[++i]; }
                 else if (a == "--uninstall") { mode = "uninstall"; }
+                else if (a == "--maintain") { mode = "maintain"; }
+                else if (a == "--usb-update") { mode = "usbupdate"; }
                 else if (a == "--update") { mode = "update"; }
                 else if (a == "--check-update") { mode = "check-update"; }
                 else if (a == "--after-update") { afterUpdate = true; }
                 else if (a == "--keygen" && i + 1 < args.Length) { mode = "keygen"; modeArg = args[++i]; }
+                else if (a == "--keygen-asset" && i + 1 < args.Length) { mode = "keygen-asset"; modeArg = args[++i]; }
                 else if (a == "--make-release" && i + 2 < args.Length)
                 {
                     mode = "make-release";
@@ -67,7 +71,7 @@ namespace BenQPower
                 else { mode = "help"; modeArg = "Unknown argument: " + args[i]; break; }
             }
 
-            bool interactive = mode != "run";
+            bool interactive = mode != "run" && mode != "usbupdate";
             if (interactive)
             {
                 // This is a WinExe; attach to the calling cmd/PowerShell window so
@@ -91,6 +95,13 @@ namespace BenQPower
                         return TaskInstaller.Install(modeArg, configPath);
                     case "uninstall":
                         return TaskInstaller.Uninstall();
+                    case "usbupdate":
+                        // Runs as SYSTEM from the BenQPowerUpdate task; needs no config.
+                        Logger.Info("BenQPower " + Assembly.GetExecutingAssembly().GetName().Version + " (usb-update) as "
+                            + System.Security.Principal.WindowsIdentity.GetCurrent().Name);
+                        return UsbUpdate.Run();
+                    case "keygen-asset":
+                        return Updater.KeyGenAsset(modeArg);
                     case "keygen":
                         return Updater.KeyGen(modeArg);
                     case "make-release":
@@ -100,9 +111,21 @@ namespace BenQPower
                 Config cfg = Config.Load(configPath);
                 Logger.Init(cfg.ExpandedLogDirectory, cfg.LogMaxSizeKb, cfg.LogKeepFiles, interactive);
                 Logger.Info("BenQPower " + Assembly.GetExecutingAssembly().GetName().Version + " (" + mode + "), config " + cfg.SourcePath);
+                string[] delivered = cfg.UseDisplayFilesNextToExe();
+                if (delivered.Length > 0)
+                    Logger.Info("Using display files next to the exe (not set in config.json): " + string.Join(", ", delivered));
                 Logger.Info("Settings: " + cfg);
+                // Helps to tell a SYSTEM (session 0) run from a user-session run in the log.
+                Logger.Info("Running as " + System.Security.Principal.WindowsIdentity.GetCurrent().Name
+                    + " in session " + System.Diagnostics.Process.GetCurrentProcess().SessionId);
 
                 if (mode == "test") return RunTest(cfg, modeArg);
+                if (mode == "maintain")
+                {
+                    string r = new DisplayMaintenance(cfg).RunOnce();
+                    Logger.Info("Maintenance result: " + r + ". Log: " + Logger.LogPath);
+                    return r == "ok" ? 0 : 1;
+                }
                 if (mode == "update" || mode == "check-update") return RunUpdate(cfg, mode == "update");
                 return RunBackground(cfg, afterUpdate);
             }
@@ -149,8 +172,7 @@ namespace BenQPower
             if (!install) return 0;
 
             Updater.CleanupOld();
-            string newPath = Updater.DownloadAndVerify(m, manifestUri);
-            Updater.SwapIn(newPath);
+            Updater.DownloadAndInstall(m, manifestUri, cfg);
             Logger.Info("Updated to " + m.Version + ". A running background instance switches to it at its next update check,"
                 + " or restart it now: schtasks /End /TN " + TaskInstaller.TaskName + " & schtasks /Run /TN " + TaskInstaller.TaskName);
             return 0;
@@ -191,14 +213,32 @@ namespace BenQPower
                     Logger.Error("Unhandled exception (terminating=" + e.IsTerminating + "): " + (ex != null ? ex.ToString() : "unknown"));
                 };
 
+                // Display maintenance over ADB: shortly after start (the MCore4 or the
+                // display may just have rebooted), then every adbCheckMinutes.
+                System.Threading.Timer maintenanceTimer = null;
+                if (cfg.AdbEnabled)
+                {
+                    DisplayMaintenance maintenance = new DisplayMaintenance(cfg);
+                    maintenanceTimer = new System.Threading.Timer(delegate { maintenance.RunOnce(); }, null,
+                        30 * 1000, cfg.AdbCheckMinutes * 60 * 1000);
+                    Logger.Info("ADB maintenance scheduled: first run in 30 s, then every " + cfg.AdbCheckMinutes + " min.");
+                }
+
                 // Lets the update thread ask the UI thread to shut down.
                 SynchronizationContext ui = new WindowsFormsSynchronizationContext();
                 Action requestExit = delegate { ui.Post(delegate { Application.ExitThread(); }, null); };
 
                 UpdateScheduler updater = null;
+                using (UsbUpdate.Watcher usb = new UsbUpdate.Watcher())
                 using (PowerController controller = new PowerController(cfg))
                 using (PowerWindow window = new PowerWindow(controller))
                 {
+                    InputMonitor input = null;
+                    if (cfg.InputDiagnostics)
+                    {
+                        try { input = new InputMonitor(window.Handle); window.Input = input; }
+                        catch (Exception ex) { Logger.Warn("Input diagnostics not available: " + ex.Message); }
+                    }
                     if (cfg.UpdateEnabled)
                     {
                         string why = Updater.WhyNotConfigured(cfg);
@@ -208,7 +248,10 @@ namespace BenQPower
                     Logger.Info("Running. Waiting for display state changes.");
                     Application.Run(new ApplicationContext());
                     if (updater != null) updater.Dispose();
+                    window.Input = null;
+                    if (input != null) input.Dispose();
                 }
+                if (maintenanceTimer != null) maintenanceTimer.Dispose();
                 Logger.Info("Stopped.");
                 GC.KeepAlive(mutex);
             }
@@ -222,12 +265,16 @@ namespace BenQPower
             Console.WriteLine();
             Console.WriteLine("  " + exe + "                      run hidden in the background");
             Console.WriteLine("  " + exe + " --test on|off        send one command now and print the result");
-            Console.WriteLine("  " + exe + " --install [user]     register the 'At log on' scheduled task");
-            Console.WriteLine("                                   (default user: current user; e.g. Skype)");
+            Console.WriteLine("  " + exe + " --install [user]     register the scheduled task");
+            Console.WriteLine("                                   (default: current user, e.g. Skype; SYSTEM = at startup as SYSTEM)");
             Console.WriteLine("  " + exe + " --uninstall          remove the scheduled task");
+            Console.WriteLine("  " + exe + " --maintain         run the ADB display maintenance once (clock, apps)");
+            Console.WriteLine("  " + exe + " --usb-update         install a signed update from a stick named " + UsbUpdate.VolumeLabel);
+            Console.WriteLine("                                   (normally started by the BenQPowerUpdate task)");
             Console.WriteLine("  " + exe + " --update             check for, verify and install an update now");
             Console.WriteLine("  " + exe + " --check-update       only report whether an update is available");
             Console.WriteLine("  " + exe + " --keygen <dir>       create the update signing key pair (maintainer)");
+            Console.WriteLine("  " + exe + " --keygen-asset <dir> create the display-file encryption key (maintainer)");
             Console.WriteLine("  " + exe + " --make-release <exe> <privateKey.xml> [url]");
             Console.WriteLine("                                   write signed update.json + .sig (maintainer)");
             Console.WriteLine("  " + exe + " --config <path>      use this config file instead of the default");

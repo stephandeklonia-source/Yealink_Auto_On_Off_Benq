@@ -1,10 +1,12 @@
 {
-  "displayHost": "192.168.1.50",
+  "displayHost": "192.168.1.15",
   "displayPort": 4660,
   "displayId": "01",
 
   "onValue": "001",
   "offValue": "000",
+  "inputValue": "",
+  "inputDelayMs": 1500,
 
   "offDelaySeconds": 10,
   "onDelaySeconds": 0,
@@ -17,14 +19,34 @@
 
   "sendStateOnStartup": true,
   "sendOffOnSuspend": true,
+  "inputDiagnostics": false,
+
+  "adbEnabled": false,
+  "adbPath": "platform-tools\\adb.exe",
+  "adbPort": 5555,
+  "adbCheckMinutes": 30,
+  "timeZone": "Europe/Amsterdam",
+  "use24HourClock": true,
+  "maxClockDriftSeconds": 60,
+  "disablePackages": ["com.ecloud.eshare.server", "com.ecloud.eairplay", "com.ecloud.emedia",
+                      "com.benq.ifp.ezwrite_lite/.service.BootReceiver"],
+  "bootAnimation": "",
+  "bootLogo": "",
+  "bootSound": "",
+  "noSignalApp": "",
+  "noSignalImage": "",
+  "noSignalText": "No signal",
+  "introFrames": "",
+  "introDelayMs": 1000,
 
   "logDirectory": "%ProgramData%\\BenQPower",
   "logMaxSizeKb": 1024,
   "logKeepFiles": 5,
 
-  "updateEnabled": false,
+  "updateEnabled": true,
   "updateManifestUrl": "https://github.com/stephandeklonia-source/Yealink_Auto_On_Off_Benq/releases/latest/download/update.json",
   "updateTimeOfDay": "22:30",
   "updateCheckHours": 24,
-  "updateInitialDelayMinutes": 5
+  "updateInitialDelayMinutes": 5,
+  "assetKey": ""
 }

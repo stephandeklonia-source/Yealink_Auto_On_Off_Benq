@@ -35,6 +35,96 @@ namespace BenQPower
         [DataMember(Name = "offValue")]
         public string OffValue;
 
+        /// <summary>
+        /// Video source selected after every successful "on" (command 0x22):
+        /// "001" HDMI1, "002" HDMI2, "021" HDMI3, "022" HDMI4, "101" Android, "102" OPS, "000" VGA.
+        /// Empty = leave the input as it is.
+        /// </summary>
+        [DataMember(Name = "inputValue")]
+        public string InputValue;
+
+        /// <summary>Pause between the "on" command and the input command, in milliseconds.</summary>
+        [DataMember(Name = "inputDelayMs")]
+        public int InputDelayMs;
+
+        /// <summary>Periodic display maintenance over ADB (clock, time zone, 24h, disabled apps).</summary>
+        [DataMember(Name = "adbEnabled")]
+        public bool AdbEnabled;
+
+        /// <summary>Path to adb.exe; relative paths are resolved against the folder of BenQPower.exe.</summary>
+        [DataMember(Name = "adbPath")]
+        public string AdbPath;
+
+        /// <summary>ADB TCP port on the display (5555).</summary>
+        [DataMember(Name = "adbPort")]
+        public int AdbPort;
+
+        /// <summary>Minutes between maintenance runs. The first run is shortly after start.</summary>
+        [DataMember(Name = "adbCheckMinutes")]
+        public int AdbCheckMinutes;
+
+        /// <summary>Olson time zone for the display, e.g. "Europe/Amsterdam". Empty = do not touch.</summary>
+        [DataMember(Name = "timeZone")]
+        public string TimeZone;
+
+        /// <summary>Force the 24-hour clock on the display.</summary>
+        [DataMember(Name = "use24HourClock")]
+        public bool Use24HourClock;
+
+        /// <summary>The display clock is set when it differs more than this from the PC clock.</summary>
+        [DataMember(Name = "maxClockDriftSeconds")]
+        public int MaxClockDriftSeconds;
+
+        /// <summary>Android packages that must stay disabled (screen sharing apps).</summary>
+        [DataMember(Name = "disablePackages")]
+        public string[] DisablePackages;
+
+        /// <summary>
+        /// Android boot animation (stored zip) to keep on the display, relative to the exe folder.
+        /// Empty = leave the display's animation alone.
+        /// </summary>
+        [DataMember(Name = "bootAnimation")]
+        public string BootAnimation;
+
+        /// <summary>
+        /// First boot logo, shown by the MStar boot loader before Android
+        /// (/tvconfig/boot0.jpg): a 1920x1080 baseline JPEG, relative to the exe folder.
+        /// Empty = leave it alone.
+        /// </summary>
+        [DataMember(Name = "bootLogo")]
+        public string BootLogo;
+
+        /// <summary>Start-up jingle (/tvconfig/boot.ini MUSIC_ON): "off", "on" or "" (leave it).</summary>
+        [DataMember(Name = "bootSound")]
+        public string BootSound;
+
+        /// <summary>
+        /// No-signal overlay app (nosignal.apk, relative to the exe folder): shows a
+        /// background with a balloon while the HDMI input has no signal. Empty = not installed.
+        /// </summary>
+        [DataMember(Name = "noSignalApp")]
+        public string NoSignalApp;
+
+        /// <summary>Background JPEG for the no-signal overlay. Empty = the bootLogo image.</summary>
+        [DataMember(Name = "noSignalImage")]
+        public string NoSignalImage;
+
+        /// <summary>No-signal text, white in the top right corner.</summary>
+        [DataMember(Name = "noSignalText")]
+        public string NoSignalText;
+
+        /// <summary>
+        /// Power-on intro: frame zip made from an MP4 with tools\mp4-to-frames.cmd
+        /// (relative to the exe folder). Played by the no-signal app just before the
+        /// display is switched on; its last frame is the no-signal background. Empty = no intro.
+        /// </summary>
+        [DataMember(Name = "introFrames")]
+        public string IntroFrames;
+
+        /// <summary>How long the intro holds its first frame while the backlight comes on.</summary>
+        [DataMember(Name = "introDelayMs")]
+        public int IntroDelayMs;
+
         /// <summary>Delay before "off" is sent; an "on" within this window cancels it (motion sensor flapping).</summary>
         [DataMember(Name = "offDelaySeconds")]
         public int OffDelaySeconds;
@@ -75,6 +165,10 @@ namespace BenQPower
         [DataMember(Name = "sendOffOnSuspend")]
         public bool SendOffOnSuspend;
 
+        /// <summary>Diagnostics: log every burst of input (touch, mouse, keyboard, injected).</summary>
+        [DataMember(Name = "inputDiagnostics")]
+        public bool InputDiagnostics;
+
         /// <summary>Log directory. Environment variables are expanded. Default %ProgramData%\BenQPower.</summary>
         [DataMember(Name = "logDirectory")]
         public string LogDirectory;
@@ -87,7 +181,7 @@ namespace BenQPower
         [DataMember(Name = "logKeepFiles")]
         public int LogKeepFiles;
 
-        /// <summary>Enable the periodic self-update check (also needs a public key in UpdateKey.cs).</summary>
+        /// <summary>Enable the daily self-update check (default true; also needs a public key in UpdateKey.cs).</summary>
         [DataMember(Name = "updateEnabled")]
         public bool UpdateEnabled;
 
@@ -113,6 +207,21 @@ namespace BenQPower
         /// <summary>Minutes after startup before the first update check (1..1440).</summary>
         [DataMember(Name = "updateInitialDelayMinutes")]
         public int UpdateInitialDelayMinutes;
+
+        /// <summary>
+        /// Key for the encrypted display files in an online update (AES-256,
+        /// base64, from BenQPower.exe --keygen-asset). Kept only in config.json,
+        /// never in the exe or the repository, so the files on GitHub are useless
+        /// without it. Empty: encrypted display files are skipped.
+        /// </summary>
+        [DataMember(Name = "assetKey")]
+        public string AssetKey;
+
+        /// <summary>The decoded AssetKey (32 bytes), or null when it is not set.</summary>
+        public byte[] AssetKeyBytes
+        {
+            get { return string.IsNullOrEmpty(AssetKey) ? null : Convert.FromBase64String(AssetKey); }
+        }
 
         /// <summary>Path the configuration was loaded from (not serialized).</summary>
         [IgnoreDataMember]
@@ -201,6 +310,24 @@ namespace BenQPower
             DisplayId = "01";
             OnValue = "001";
             OffValue = "000";
+            InputValue = "";
+            InputDelayMs = 1500;
+            AdbEnabled = false;
+            AdbPath = @"platform-tools\adb.exe";
+            AdbPort = 5555;
+            AdbCheckMinutes = 30;
+            TimeZone = "Europe/Amsterdam";
+            Use24HourClock = true;
+            MaxClockDriftSeconds = 60;
+            DisablePackages = DefaultDisablePackages();
+            BootAnimation = "";
+            BootLogo = "";
+            BootSound = "";
+            NoSignalApp = "";
+            NoSignalImage = "";
+            NoSignalText = "No signal";
+            IntroFrames = "";
+            IntroDelayMs = 1000;
             OffDelaySeconds = 10;
             OnDelaySeconds = 0;
             RetryCount = 6;
@@ -213,11 +340,14 @@ namespace BenQPower
             LogDirectory = @"%ProgramData%\BenQPower";
             LogMaxSizeKb = 1024;
             LogKeepFiles = 5;
-            UpdateEnabled = false;
+            // On by default: a config.json without "updateEnabled" (e.g. from 0.1.x)
+            // picks up signed updates. Without a key in UpdateKey.cs it only logs a warning.
+            UpdateEnabled = true;
             UpdateManifestUrl = "https://github.com/stephandeklonia-source/Yealink_Auto_On_Off_Benq/releases/latest/download/update.json";
             UpdateTimeOfDay = "22:30";
             UpdateCheckHours = 24;
             UpdateInitialDelayMinutes = 5;
+            AssetKey = "";
         }
 
         private void Validate()
@@ -241,6 +371,15 @@ namespace BenQPower
             if (OnDelaySeconds < 0) OnDelaySeconds = 0;
             UpdateCheckHours = Math.Max(1, Math.Min(720, UpdateCheckHours));
             UpdateInitialDelayMinutes = Math.Max(1, Math.Min(1440, UpdateInitialDelayMinutes));
+            AssetKey = (AssetKey ?? "").Trim();
+            if (AssetKey.Length > 0)
+            {
+                byte[] k;
+                try { k = Convert.FromBase64String(AssetKey); }
+                catch (FormatException) { k = null; }
+                if (k == null || k.Length != 32)
+                    throw new InvalidDataException("assetKey must be a base64 AES-256 key (32 bytes), as printed by --keygen-asset.");
+            }
             UpdateTime = null;
             if (!string.IsNullOrEmpty(UpdateTimeOfDay))
             {
@@ -251,12 +390,152 @@ namespace BenQPower
             }
             CheckValue("onValue", OnValue);
             CheckValue("offValue", OffValue);
+            if (InputValue == null) InputValue = "";
+            InputValue = InputValue.Trim();
+            if (InputValue.Length > 0) CheckValue("inputValue", InputValue);
+            if (InputDelayMs < 0) InputDelayMs = 0;
+            if (string.IsNullOrEmpty(AdbPath)) AdbPath = @"platform-tools\adb.exe";
+            if (AdbPort < 1 || AdbPort > 65535) AdbPort = 5555;
+            if (AdbCheckMinutes < 1) AdbCheckMinutes = 1;
+            if (MaxClockDriftSeconds < 5) MaxClockDriftSeconds = 5;
+            if (TimeZone == null) TimeZone = "";
+            TimeZone = TimeZone.Trim();
+            foreach (char ch in TimeZone)
+            {
+                if (!(char.IsLetterOrDigit(ch) || ch == '/' || ch == '_' || ch == '-' || ch == '+'))
+                    throw new InvalidDataException("timeZone contains an invalid character: " + TimeZone);
+            }
+            if (BootAnimation == null) BootAnimation = "";
+            BootAnimation = BootAnimation.Trim();
+            BootLogo = (BootLogo ?? "").Trim();
+            BootSound = (BootSound ?? "").Trim().ToLowerInvariant();
+            if (BootSound != "" && BootSound != "on" && BootSound != "off")
+                throw new InvalidDataException("bootSound must be \"on\", \"off\" or \"\": " + BootSound);
+            NoSignalApp = (NoSignalApp ?? "").Trim();
+            NoSignalImage = (NoSignalImage ?? "").Trim();
+            NoSignalText = (NoSignalText ?? "").Trim();
+            if (NoSignalText.Length == 0) NoSignalText = "No signal";
+            IntroFrames = (IntroFrames ?? "").Trim();
+            if (IntroDelayMs < 0) IntroDelayMs = 0;
+            if (IntroDelayMs > 10000) IntroDelayMs = 10000;
+            foreach (char ch in NoSignalText)
+            {
+                // Passed to "am startservice --es" inside single quotes.
+                if (ch == '\'' || ch == '\\' || ch < ' ')
+                    throw new InvalidDataException("noSignalText must not contain quotes, backslashes or control characters.");
+            }
+            if (DisablePackages == null) DisablePackages = new string[0];
+            foreach (string p in DisablePackages)
+            {
+                if (string.IsNullOrEmpty(p)) continue;
+                foreach (char ch in p)
+                {
+                    // "package" or "package/.Component" (one slash, no shell characters).
+                    if (!(char.IsLetterOrDigit(ch) || ch == '.' || ch == '_' || ch == '/'))
+                        throw new InvalidDataException("disablePackages contains an invalid package name: " + p);
+                }
+                int slash = p.IndexOf('/');
+                if (slash == 0 || (slash > 0 && (p.IndexOf('/', slash + 1) >= 0 || slash == p.Length - 1)))
+                    throw new InvalidDataException("disablePackages contains an invalid component name: " + p);
+            }
         }
 
         private static void CheckValue(string name, string value)
         {
             if (value == null || value.Length != 3)
                 throw new InvalidDataException(name + " must be exactly three characters, e.g. \"001\": " + value);
+        }
+
+        /// <summary>
+        /// The screen-sharing suite on the RM5501K (EShare = InstaQShare, EAirPlay,
+        /// EDLNA), and EZWrite's boot receiver, which opens the whiteboard app
+        /// instead of HDMI after every power-up.
+        /// </summary>
+        public static string[] DefaultDisablePackages()
+        {
+            return new string[] { "com.ecloud.eshare.server", "com.ecloud.eairplay", "com.ecloud.emedia",
+                "com.benq.ifp.ezwrite_lite/.service.BootReceiver" };
+        }
+
+        /// <summary>adb.exe with relative paths resolved against the folder of the running exe.</summary>
+        public string ResolvedAdbPath
+        {
+            get
+            {
+                string p = Environment.ExpandEnvironmentVariables(AdbPath ?? "");
+                if (!Path.IsPathRooted(p)) p = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, p);
+                return p;
+            }
+        }
+
+        /// <summary>Boot animation zip with relative paths resolved against the exe folder, or null.</summary>
+        public string ResolvedBootAnimation
+        {
+            get { return Resolve(BootAnimation); }
+        }
+
+        /// <summary>Boot logo JPEG with relative paths resolved against the exe folder, or null.</summary>
+        public string ResolvedBootLogo
+        {
+            get { return Resolve(BootLogo); }
+        }
+
+        /// <summary>No-signal overlay APK resolved against the exe folder, or null.</summary>
+        public string ResolvedNoSignalApp
+        {
+            get { return Resolve(NoSignalApp); }
+        }
+
+        /// <summary>Intro frame zip resolved against the exe folder, or null.</summary>
+        public string ResolvedIntroFrames
+        {
+            get { return Resolve(IntroFrames); }
+        }
+
+        /// <summary>True when the power-on intro should be started before "on".</summary>
+        public bool IntroEnabled
+        {
+            get { return AdbEnabled && NoSignalApp.Length > 0 && IntroFrames.Length > 0; }
+        }
+
+        /// <summary>Background for the overlay: noSignalImage, else bootLogo, or null.</summary>
+        public string ResolvedNoSignalImage
+        {
+            get { return Resolve(NoSignalImage.Length > 0 ? NoSignalImage : BootLogo); }
+        }
+
+        /// <summary>
+        /// For the background app: an empty bootAnimation, bootLogo, noSignalApp or
+        /// introFrames uses the file with the standard name next to the exe when it
+        /// is there. Such a file is placed by the setup, the USB stick or a signed
+        /// online update, so a display file shipped later is picked up without
+        /// editing config.json. Has an effect only with adbEnabled.
+        /// Returns the names that were filled in.
+        /// </summary>
+        public string[] UseDisplayFilesNextToExe()
+        {
+            System.Collections.Generic.List<string> used = new System.Collections.Generic.List<string>();
+            BootAnimation = FillFromExeFolder(BootAnimation, "bootanimation.zip", used);
+            BootLogo = FillFromExeFolder(BootLogo, "bootlogo.jpg", used);
+            NoSignalApp = FillFromExeFolder(NoSignalApp, "nosignal.apk", used);
+            IntroFrames = FillFromExeFolder(IntroFrames, "intro.zip", used);
+            return used.ToArray();
+        }
+
+        private static string FillFromExeFolder(string value, string name, System.Collections.Generic.List<string> used)
+        {
+            if (!string.IsNullOrEmpty(value)) return value;
+            if (!File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name))) return value;
+            used.Add(name);
+            return name;
+        }
+
+        private static string Resolve(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            string p = Environment.ExpandEnvironmentVariables(path);
+            if (!Path.IsPathRooted(p)) p = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, p);
+            return p;
         }
 
         public string ExpandedLogDirectory
@@ -270,17 +549,27 @@ namespace BenQPower
             sb.Append("host=").Append(DisplayHost).Append(':').Append(DisplayPort);
             sb.Append(" id=").Append(DisplayId);
             sb.Append(" on=").Append(OnValue).Append(" off=").Append(OffValue);
+            sb.Append(" input=").Append(InputValue.Length > 0 ? InputValue + " (+" + InputDelayMs + "ms)" : "unchanged");
             sb.Append(" offDelay=").Append(OffDelaySeconds).Append("s onDelay=").Append(OnDelaySeconds).Append('s');
             sb.Append(" retries=").Append(RetryCount).Append('x').Append(RetryDelayMs).Append("ms");
             sb.Append(" connectTimeout=").Append(ConnectTimeoutMs).Append("ms replyTimeout=").Append(ReplyTimeoutMs).Append("ms");
             sb.Append(" requireAck=").Append(RequireAck);
             sb.Append(" sendStateOnStartup=").Append(SendStateOnStartup);
             sb.Append(" sendOffOnSuspend=").Append(SendOffOnSuspend);
+            if (InputDiagnostics) sb.Append(" inputDiagnostics=on");
+            sb.Append(" adb=").Append(AdbEnabled ? "every " + AdbCheckMinutes + "min tz=" + TimeZone + " 24h=" + Use24HourClock
+                + " disable=" + string.Join(",", DisablePackages ?? new string[0])
+                + " bootAnimation=" + (string.IsNullOrEmpty(BootAnimation) ? "unchanged" : BootAnimation)
+                + " bootLogo=" + (string.IsNullOrEmpty(BootLogo) ? "unchanged" : BootLogo)
+                + " bootSound=" + (BootSound.Length == 0 ? "unchanged" : BootSound)
+                + " noSignalApp=" + (NoSignalApp.Length == 0 ? "off" : NoSignalApp)
+                + " intro=" + (IntroFrames.Length == 0 ? "off" : IntroFrames + " (+" + IntroDelayMs + "ms)") : "off");
             sb.Append(" updateEnabled=").Append(UpdateEnabled);
             if (UpdateEnabled)
             {
                 if (UpdateTime.HasValue) sb.Append(" updateAt=").Append(UpdateTimeOfDay);
                 else sb.Append(" updateEvery=").Append(UpdateCheckHours).Append('h');
+                sb.Append(" assetKey=").Append(AssetKey.Length > 0 ? "set" : "none"); // Never log the key itself.
             }
             return sb.ToString();
         }
