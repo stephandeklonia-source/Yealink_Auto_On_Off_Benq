@@ -208,6 +208,21 @@ namespace BenQPower
         [DataMember(Name = "updateInitialDelayMinutes")]
         public int UpdateInitialDelayMinutes;
 
+        /// <summary>
+        /// Key for the encrypted display files in an online update (AES-256,
+        /// base64, from BenQPower.exe --keygen-asset). Kept only in config.json,
+        /// never in the exe or the repository, so the files on GitHub are useless
+        /// without it. Empty: encrypted display files are skipped.
+        /// </summary>
+        [DataMember(Name = "assetKey")]
+        public string AssetKey;
+
+        /// <summary>The decoded AssetKey (32 bytes), or null when it is not set.</summary>
+        public byte[] AssetKeyBytes
+        {
+            get { return string.IsNullOrEmpty(AssetKey) ? null : Convert.FromBase64String(AssetKey); }
+        }
+
         /// <summary>Path the configuration was loaded from (not serialized).</summary>
         [IgnoreDataMember]
         public string SourcePath;
@@ -332,6 +347,7 @@ namespace BenQPower
             UpdateTimeOfDay = "22:30";
             UpdateCheckHours = 24;
             UpdateInitialDelayMinutes = 5;
+            AssetKey = "";
         }
 
         private void Validate()
@@ -355,6 +371,15 @@ namespace BenQPower
             if (OnDelaySeconds < 0) OnDelaySeconds = 0;
             UpdateCheckHours = Math.Max(1, Math.Min(720, UpdateCheckHours));
             UpdateInitialDelayMinutes = Math.Max(1, Math.Min(1440, UpdateInitialDelayMinutes));
+            AssetKey = (AssetKey ?? "").Trim();
+            if (AssetKey.Length > 0)
+            {
+                byte[] k;
+                try { k = Convert.FromBase64String(AssetKey); }
+                catch (FormatException) { k = null; }
+                if (k == null || k.Length != 32)
+                    throw new InvalidDataException("assetKey must be a base64 AES-256 key (32 bytes), as printed by --keygen-asset.");
+            }
             UpdateTime = null;
             if (!string.IsNullOrEmpty(UpdateTimeOfDay))
             {
@@ -544,6 +569,7 @@ namespace BenQPower
             {
                 if (UpdateTime.HasValue) sb.Append(" updateAt=").Append(UpdateTimeOfDay);
                 else sb.Append(" updateEvery=").Append(UpdateCheckHours).Append('h');
+                sb.Append(" assetKey=").Append(AssetKey.Length > 0 ? "set" : "none"); // Never log the key itself.
             }
             return sb.ToString();
         }

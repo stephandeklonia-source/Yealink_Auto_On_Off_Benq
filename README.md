@@ -134,6 +134,7 @@ the first build. JSON does not allow comments, so the fields are explained here:
 | `updateTimeOfDay` | `"22:30"` | Daily check at this local time (`HH:mm`, 24-hour), outside meeting hours. Empty = use the interval below. |
 | `updateCheckHours` | `24` | Hours between checks (1–720), only when `updateTimeOfDay` is empty. |
 | `updateInitialDelayMinutes` | `5` | First check this many minutes after start (1–1440), only when `updateTimeOfDay` is empty. |
+| `assetKey` | `""` | Key for the encrypted display files in an online update (from `--keygen-asset`). Empty: encrypted display files are skipped. |
 
 Use `--config <path>` to load a different file.
 
@@ -431,6 +432,12 @@ to every room. That is why:
 * An update may only write `BenQPower.exe` and the display files `bootanimation.zip`,
   `bootlogo.jpg`, `intro.zip` and `nosignal.apk` (fixed names, no paths). `config.json`
   is never changed by an online update.
+* Display files are published **encrypted** (AES-256, `<name>.enc`) when the maintainer has a
+  display-file key. That key is in `config.json` (`assetKey`) on the room PCs, **not** in the
+  exe or the repository, so the files on GitHub cannot be opened without it. A room without
+  the key skips encrypted display files (the log says so) and still gets the exe update.
+  Anyone with admin access to a room PC can read `config.json`, and the files end up
+  unencrypted on the display.
 * Only a **newer** version is installed. An old signed manifest cannot be used to downgrade.
 * Without a compiled-in public key, self-update is off and the log says why.
 
@@ -473,6 +480,16 @@ bin\BenQPower.exe --keygen C:\BenQPowerKeys
    a build with a new public key by hand on every room PC.
 4. Updates are on by default (`updateEnabled`). For a room that was installed with
    `updateEnabled: false`, set it to `true` and run `--install` again (folder permissions).
+5. Create the display-file key, in the same folder as the private key:
+
+   ```bat
+   bin\BenQPower.exe --keygen-asset C:\BenQPowerKeys
+   ```
+
+   Put the printed `"assetKey": "..."` line in the template `config.json` next to
+   `BenQPowerSetup.exe` (USB stick). The setup and the USB update copy it to every room; a
+   stick template without a key keeps the key a room already has. Keep
+   `benqpower-asset.key` with the private key; `.gitignore` excludes `*.key`.
 
 ### Publishing a release (maintainer)
 
@@ -489,10 +506,12 @@ bin\BenQPower.exe --keygen C:\BenQPowerKeys
    bin\BenQPower.exe --make-release bin\BenQPower.exe C:\BenQPowerKeys\benqpower-private.xml
    ```
 
-   This writes `bin\update.json` and `bin\update.json.sig` and lists the display files it
-   included.
+   This writes `bin\update.json` and `bin\update.json.sig`. With `benqpower-asset.key` next to
+   the private key it also writes an encrypted `<name>.enc` for every display file. It lists
+   every asset to upload.
 5. On GitHub: **Releases → Draft a new release**, tag `v0.3.0`, and upload `BenQPower.exe`,
-   `update.json`, `update.json.sig` and every display file the command listed. Publish it as
+   `update.json`, `update.json.sig` and every `.enc` file the command listed (never the
+   unencrypted display files). Publish it as
    the **latest** release. Do not mark it as a pre-release, because `releases/latest` skips
    pre-releases.
 
@@ -515,6 +534,7 @@ BenQPower.exe --usb-update         install a signed update from the BenQUpdate s
 BenQPower.exe --update             check for, verify and install an update now
 BenQPower.exe --check-update       only report whether an update is available
 BenQPower.exe --keygen <dir>       create the update signing key pair (maintainer)
+BenQPower.exe --keygen-asset <dir> create the display-file encryption key (maintainer)
 BenQPower.exe --make-release <exe> <privateKey.xml> [url]
                                    write signed update.json + update.json.sig (maintainer)
 BenQPower.exe --config <path>      use a specific config file (works with all modes)

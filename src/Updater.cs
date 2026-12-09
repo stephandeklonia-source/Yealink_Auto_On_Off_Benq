@@ -48,12 +48,35 @@ namespace BenQPower
         [DataMember(Name = "name")]
         public string Name;
 
-        /// <summary>SHA-256 of the file, lower-case hex.</summary>
+        /// <summary>SHA-256 of the downloaded file (the .enc file when encrypted), lower-case hex.</summary>
         [DataMember(Name = "sha256")]
         public string Sha256;
 
         [DataMember(Name = "size")]
         public long Size;
+
+        /// <summary>
+        /// True: the release holds &lt;name&gt;.enc, AES-256-CBC with the assetKey
+        /// from config.json (16-byte IV followed by the ciphertext).
+        /// </summary>
+        [DataMember(Name = "encrypted", EmitDefaultValue = false)]
+        public bool Encrypted;
+
+        /// <summary>SHA-256 of the decrypted file (only when encrypted).</summary>
+        [DataMember(Name = "plainSha256", EmitDefaultValue = false)]
+        public string PlainSha256;
+
+        /// <summary>SHA-256 the file has once installed next to the exe.</summary>
+        public string InstalledSha256
+        {
+            get { return Encrypted ? PlainSha256 : Sha256; }
+        }
+
+        /// <summary>Asset name in the release.</summary>
+        public string DownloadName
+        {
+            get { return Encrypted ? Name + ".enc" : Name; }
+        }
     }
 
     /// <summary>
@@ -187,7 +210,7 @@ namespace BenQPower
         /// &lt;name&gt;.new. Returns the target paths to pass to <see cref="ApplyFiles"/>.
         /// Nothing is replaced yet; on any error the .new files are removed.
         /// </summary>
-        public static string[] StageFiles(UpdateManifest m, Uri manifestUri)
+        public static string[] StageFiles(UpdateManifest m, Uri manifestUri, byte[] assetKey)
         {
             if (m.Files == null || m.Files.Length == 0) return new string[0];
             string dir = Path.GetDirectoryName(CurrentExePath);
@@ -197,19 +220,42 @@ namespace BenQPower
                 foreach (UpdateFile f in m.Files)
                 {
                     string target = Path.Combine(dir, f.Name);
-                    if (File.Exists(target) && string.Equals(Sha256Hex(File.ReadAllBytes(target)), f.Sha256, StringComparison.OrdinalIgnoreCase))
+                    if (File.Exists(target) && string.Equals(Sha256Hex(File.ReadAllBytes(target)), f.InstalledSha256, StringComparison.OrdinalIgnoreCase))
                     {
                         Logger.Info("Display file " + f.Name + " is up to date.");
                         continue;
                     }
-                    Uri uri = new Uri(manifestUri, f.Name);
+                    if (f.Encrypted && assetKey == null)
+                    {
+                        // The exe update still goes ahead; the file follows once the key is in config.json.
+                        Logger.Warn("Display file " + f.Name + " is encrypted and config.json has no assetKey; skipped.");
+                        continue;
+                    }
+                    Uri uri = new Uri(manifestUri, f.DownloadName);
                     if (uri.Scheme != Uri.UriSchemeHttps)
                         throw new InvalidDataException("File URL must be https: " + uri);
                     Logger.Info("Downloading " + uri);
                     byte[] data = Download(uri, MaxAssetBytes);
                     string hash = Sha256Hex(data);
                     if (!string.Equals(hash, f.Sha256, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("SHA-256 mismatch for " + f.Name + ": expected " + f.Sha256 + ", got " + hash + ". Update rejected.");
+                        throw new InvalidDataException("SHA-256 mismatch for " + f.DownloadName + ": expected " + f.Sha256 + ", got " + hash + ". Update rejected.");
+                    if (f.Encrypted)
+                    {
+                        try
+                        {
+                            data = Decrypt(data, assetKey);
+                        }
+                        catch (CryptographicException)
+                        {
+                            data = null;
+                        }
+                        // A wrong key almost always fails the padding check; the hash catches the rest.
+                        if (data == null || !string.Equals(Sha256Hex(data), f.PlainSha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Logger.Warn("Display file " + f.Name + " could not be decrypted: assetKey in config.json does not match the release; skipped.");
+                            continue;
+                        }
+                    }
                     File.WriteAllBytes(target + ".new", data);
                     staged.Add(target);
                     Logger.Info("Display file " + f.Name + " verified (" + data.Length + " bytes).");
@@ -246,9 +292,9 @@ namespace BenQPower
         /// the display files and the new exe. Nothing is replaced unless all
         /// downloads are verified.
         /// </summary>
-        public static void DownloadAndInstall(UpdateManifest m, Uri manifestUri)
+        public static void DownloadAndInstall(UpdateManifest m, Uri manifestUri, Config cfg)
         {
-            string[] staged = StageFiles(m, manifestUri);
+            string[] staged = StageFiles(m, manifestUri, cfg.AssetKeyBytes);
             string newPath;
             try
             {
@@ -346,6 +392,89 @@ namespace BenQPower
             return 0;
         }
 
+        /// <summary>Name of the display-file key, next to benqpower-private.xml.</summary>
+        public const string AssetKeyFileName = "benqpower-asset.key";
+
+        /// <summary>
+        /// --keygen-asset: creates the AES-256 key for encrypted display files in
+        /// <paramref name="outDir"/> and prints the line for config.json.
+        /// </summary>
+        public static int KeyGenAsset(string outDir)
+        {
+            Directory.CreateDirectory(outDir);
+            string path = Path.Combine(outDir, AssetKeyFileName);
+            if (File.Exists(path))
+            {
+                Console.WriteLine("Refusing to overwrite existing " + path);
+                return 1;
+            }
+            byte[] key = new byte[32];
+            using (RandomNumberGenerator rng = new RNGCryptoServiceProvider()) rng.GetBytes(key);
+            string b64 = Convert.ToBase64String(key);
+            File.WriteAllText(path, b64, Encoding.ASCII);
+            Console.WriteLine("Display-file key: " + path + "  (keep it with the private key, never commit it)");
+            Console.WriteLine();
+            Console.WriteLine("Put this line in the template config.json next to BenQPowerSetup.exe (USB stick),");
+            Console.WriteLine("so every room gets it through the setup or a USB update:");
+            Console.WriteLine("  \"assetKey\": \"" + b64 + "\"");
+            return 0;
+        }
+
+        private static byte[] ReadAssetKey(string path)
+        {
+            byte[] key = Convert.FromBase64String(File.ReadAllText(path, Encoding.ASCII).Trim());
+            if (key.Length != 32) throw new InvalidDataException(path + " is not a 32-byte base64 key.");
+            return key;
+        }
+
+        /// <summary>AES-256-CBC, PKCS7. Output: 16-byte random IV followed by the ciphertext.</summary>
+        public static byte[] Encrypt(byte[] plain, byte[] key)
+        {
+            using (RijndaelManaged aes = NewAes(key))
+            {
+                aes.GenerateIV();
+                using (ICryptoTransform t = aes.CreateEncryptor())
+                {
+                    byte[] cipher = t.TransformFinalBlock(plain, 0, plain.Length);
+                    byte[] result = new byte[16 + cipher.Length];
+                    Buffer.BlockCopy(aes.IV, 0, result, 0, 16);
+                    Buffer.BlockCopy(cipher, 0, result, 16, cipher.Length);
+                    return result;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Reverses <see cref="Encrypt"/>. Integrity comes from the signed
+        /// manifest (sha256 of the .enc file and plainSha256 of the result).
+        /// </summary>
+        public static byte[] Decrypt(byte[] data, byte[] key)
+        {
+            if (data.Length < 32 || data.Length % 16 != 0)
+                throw new CryptographicException("Encrypted file has an invalid length.");
+            using (RijndaelManaged aes = NewAes(key))
+            {
+                byte[] iv = new byte[16];
+                Buffer.BlockCopy(data, 0, iv, 0, 16);
+                aes.IV = iv;
+                using (ICryptoTransform t = aes.CreateDecryptor())
+                {
+                    return t.TransformFinalBlock(data, 16, data.Length - 16);
+                }
+            }
+        }
+
+        private static RijndaelManaged NewAes(byte[] key)
+        {
+            RijndaelManaged aes = new RijndaelManaged();
+            aes.BlockSize = 128; // AES
+            aes.KeySize = 256;
+            aes.Mode = CipherMode.CBC;
+            aes.Padding = PaddingMode.PKCS7;
+            aes.Key = key;
+            return aes;
+        }
+
         /// <summary>
         /// --make-release: writes update.json and update.json.sig next to
         /// <paramref name="exePath"/>. The version is read from the executable.
@@ -361,8 +490,11 @@ namespace BenQPower
             m.Url = string.IsNullOrEmpty(url) ? Path.GetFileName(exePath) : url;
             m.Sha256 = Sha256Hex(exe);
 
-            // Display files next to the exe go into the release too.
+            // Display files next to the exe go into the release too, encrypted when
+            // benqpower-asset.key sits next to the private key (--keygen-asset).
             string dir = Path.GetDirectoryName(exePath);
+            string assetKeyPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(privateKeyPath)), AssetKeyFileName);
+            byte[] assetKey = File.Exists(assetKeyPath) ? ReadAssetKey(assetKeyPath) : null;
             System.Collections.Generic.List<UpdateFile> files = new System.Collections.Generic.List<UpdateFile>();
             foreach (string name in AssetNames)
             {
@@ -371,8 +503,20 @@ namespace BenQPower
                 byte[] data = File.ReadAllBytes(p);
                 UpdateFile f = new UpdateFile();
                 f.Name = name;
-                f.Sha256 = Sha256Hex(data);
-                f.Size = data.LongLength;
+                if (assetKey != null)
+                {
+                    byte[] enc = Encrypt(data, assetKey);
+                    File.WriteAllBytes(p + ".enc", enc);
+                    f.Encrypted = true;
+                    f.PlainSha256 = Sha256Hex(data);
+                    f.Sha256 = Sha256Hex(enc);
+                    f.Size = enc.LongLength;
+                }
+                else
+                {
+                    f.Sha256 = Sha256Hex(data);
+                    f.Size = data.LongLength;
+                }
                 files.Add(f);
             }
             if (files.Count > 0) m.Files = files.ToArray();
@@ -406,14 +550,16 @@ namespace BenQPower
 
             Console.WriteLine("Version " + m.Version + ", sha256 " + m.Sha256);
             foreach (UpdateFile f in files)
-                Console.WriteLine("Display file " + f.Name + " (" + f.Size + " bytes), sha256 " + f.Sha256);
+                Console.WriteLine("Display file " + f.DownloadName + (f.Encrypted ? " (encrypted)" : "") + ", " + f.Size + " bytes, sha256 " + f.Sha256);
             if (files.Count == 0)
                 Console.WriteLine("No display files next to the exe (" + string.Join(", ", AssetNames) + "); only the exe is updated.");
+            else if (assetKey == null)
+                Console.WriteLine("WARNING: no " + assetKeyPath + "; display files are published UNENCRYPTED. Create one with --keygen-asset.");
             Console.WriteLine("Wrote " + manifestPath);
             Console.WriteLine("Wrote " + manifestPath + ".sig");
             Console.WriteLine();
             StringBuilder assets = new StringBuilder(Path.GetFileName(exePath) + ", update.json, update.json.sig");
-            foreach (UpdateFile f in files) assets.Append(", ").Append(f.Name);
+            foreach (UpdateFile f in files) assets.Append(", ").Append(f.DownloadName);
             Console.WriteLine("Create GitHub release v" + v.ToString(3) + " and upload these " + (3 + files.Count) + " assets:");
             Console.WriteLine("  " + assets);
             if (string.IsNullOrEmpty(UpdateKey.PublicKeyXml))
@@ -461,6 +607,8 @@ namespace BenQPower
                     seen[f.Name] = true;
                     if (f.Sha256 == null || f.Sha256.Length != 64)
                         throw new InvalidDataException("update.json has no valid sha256 for " + f.Name + ".");
+                    if (f.Encrypted && (f.PlainSha256 == null || f.PlainSha256.Length != 64))
+                        throw new InvalidDataException("update.json has no valid plainSha256 for encrypted " + f.Name + ".");
                 }
             }
             return m;
@@ -619,7 +767,7 @@ namespace BenQPower
                     Logger.Info("No update available.");
                     return;
                 }
-                Updater.DownloadAndInstall(m, manifestUri);
+                Updater.DownloadAndInstall(m, manifestUri, _cfg);
                 Restart();
             }
             catch (Exception ex)

@@ -500,6 +500,7 @@ namespace BenQPower.Setup
             c.UpdateTimeOfDay = _baseConfig.UpdateTimeOfDay;
             c.UpdateCheckHours = _baseConfig.UpdateCheckHours;
             c.UpdateInitialDelayMinutes = _baseConfig.UpdateInitialDelayMinutes;
+            c.AssetKey = _baseConfig.AssetKey;
 
             c.DisplayHost = _host.Text.Trim();
             c.DisplayPort = (int)_port.Value;
@@ -548,6 +549,13 @@ namespace BenQPower.Setup
                     int idx = Array.IndexOf(InputValues, _baseConfig.InputValue ?? "");
                     _input.SelectedIndex = idx >= 0 ? idx : 0;
                     _updateEnable.Checked = _baseConfig.UpdateEnabled;
+                    // A stick template without a key keeps the key of the installed config.
+                    string installedCfg = Path.Combine(DefaultInstallDir, "config.json");
+                    if (string.IsNullOrEmpty(_baseConfig.AssetKey) && existing != installedCfg && File.Exists(installedCfg))
+                    {
+                        try { _baseConfig.AssetKey = Config.Load(installedCfg).AssetKey; }
+                        catch (Exception ex) { Logger.Warn("Could not read assetKey from " + installedCfg + ": " + ex.Message); }
+                    }
                     if (_baseConfig.OffValue != "000")
                         Logger.Warn("Existing offValue " + _baseConfig.OffValue + " is not supported over LAN; the wizard uses 000.");
                     Logger.Info("Loaded existing configuration " + existing);
@@ -612,7 +620,8 @@ namespace BenQPower.Setup
             sb.Append("  \"updateManifestUrl\": ").Append(JsonString(c.UpdateManifestUrl ?? "")).Append(",\r\n");
             sb.Append("  \"updateTimeOfDay\": ").Append(JsonString(c.UpdateTimeOfDay ?? "")).Append(",\r\n");
             sb.Append("  \"updateCheckHours\": ").Append(Num(c.UpdateCheckHours)).Append(",\r\n");
-            sb.Append("  \"updateInitialDelayMinutes\": ").Append(Num(c.UpdateInitialDelayMinutes)).Append("\r\n");
+            sb.Append("  \"updateInitialDelayMinutes\": ").Append(Num(c.UpdateInitialDelayMinutes)).Append(",\r\n");
+            sb.Append("  \"assetKey\": ").Append(JsonString(c.AssetKey ?? "")).Append("\r\n");
             sb.Append("}\r\n");
             return sb.ToString();
         }
@@ -1076,6 +1085,7 @@ namespace BenQPower.Setup
                         c.DisplayHost = installed.DisplayHost;
                         c.DisplayPort = installed.DisplayPort;
                         c.DisplayId = installed.DisplayId;
+                        if (string.IsNullOrEmpty(c.AssetKey)) c.AssetKey = installed.AssetKey;
                         Logger.Info("Using config.json from the stick (room settings kept).");
                     }
                     c.AdbPath = @"platform-tools\adb.exe";

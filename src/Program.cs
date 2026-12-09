@@ -24,6 +24,7 @@ namespace BenQPower
     ///   BenQPower.exe --update              check for, verify and install an update now
     ///   BenQPower.exe --check-update        only report whether an update is available
     ///   BenQPower.exe --keygen <dir>        create the update signing key pair (maintainer)
+    ///   BenQPower.exe --keygen-asset <dir>  create the display-file encryption key (maintainer)
     ///   BenQPower.exe --make-release <exe> <privateKey.xml> [url]
     ///                                       write signed update.json for a release (maintainer)
     ///   BenQPower.exe --config <path> ...   use a specific config file
@@ -58,6 +59,7 @@ namespace BenQPower
                 else if (a == "--check-update") { mode = "check-update"; }
                 else if (a == "--after-update") { afterUpdate = true; }
                 else if (a == "--keygen" && i + 1 < args.Length) { mode = "keygen"; modeArg = args[++i]; }
+                else if (a == "--keygen-asset" && i + 1 < args.Length) { mode = "keygen-asset"; modeArg = args[++i]; }
                 else if (a == "--make-release" && i + 2 < args.Length)
                 {
                     mode = "make-release";
@@ -98,6 +100,8 @@ namespace BenQPower
                         Logger.Info("BenQPower " + Assembly.GetExecutingAssembly().GetName().Version + " (usb-update) as "
                             + System.Security.Principal.WindowsIdentity.GetCurrent().Name);
                         return UsbUpdate.Run();
+                    case "keygen-asset":
+                        return Updater.KeyGenAsset(modeArg);
                     case "keygen":
                         return Updater.KeyGen(modeArg);
                     case "make-release":
@@ -168,7 +172,7 @@ namespace BenQPower
             if (!install) return 0;
 
             Updater.CleanupOld();
-            Updater.DownloadAndInstall(m, manifestUri);
+            Updater.DownloadAndInstall(m, manifestUri, cfg);
             Logger.Info("Updated to " + m.Version + ". A running background instance switches to it at its next update check,"
                 + " or restart it now: schtasks /End /TN " + TaskInstaller.TaskName + " & schtasks /Run /TN " + TaskInstaller.TaskName);
             return 0;
@@ -270,6 +274,7 @@ namespace BenQPower
             Console.WriteLine("  " + exe + " --update             check for, verify and install an update now");
             Console.WriteLine("  " + exe + " --check-update       only report whether an update is available");
             Console.WriteLine("  " + exe + " --keygen <dir>       create the update signing key pair (maintainer)");
+            Console.WriteLine("  " + exe + " --keygen-asset <dir> create the display-file encryption key (maintainer)");
             Console.WriteLine("  " + exe + " --make-release <exe> <privateKey.xml> [url]");
             Console.WriteLine("                                   write signed update.json + .sig (maintainer)");
             Console.WriteLine("  " + exe + " --config <path>      use this config file instead of the default");
