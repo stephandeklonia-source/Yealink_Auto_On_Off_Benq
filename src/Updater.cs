@@ -31,6 +31,29 @@ namespace BenQPower
         /// <summary>Optional release notes (logged only).</summary>
         [DataMember(Name = "notes")]
         public string Notes;
+
+        /// <summary>
+        /// Optional display files shipped with this version (boot animation,
+        /// boot logo, intro, no-signal app). Downloaded next to the exe when they
+        /// differ from the local copy; ADB maintenance then puts them on the display.
+        /// </summary>
+        [DataMember(Name = "files", EmitDefaultValue = false)]
+        public UpdateFile[] Files;
+    }
+
+    /// <summary>One display file in update.json. Downloaded from the manifest folder by its name.</summary>
+    [DataContract]
+    public sealed class UpdateFile
+    {
+        [DataMember(Name = "name")]
+        public string Name;
+
+        /// <summary>SHA-256 of the file, lower-case hex.</summary>
+        [DataMember(Name = "sha256")]
+        public string Sha256;
+
+        [DataMember(Name = "size")]
+        public long Size;
     }
 
     /// <summary>
@@ -55,7 +78,17 @@ namespace BenQPower
         private const int MaxManifestBytes = 64 * 1024;
         private const int MaxSignatureBytes = 16 * 1024;
         private const int MaxExeBytes = 32 * 1024 * 1024;
+        private const int MaxAssetBytes = 64 * 1024 * 1024;
         private const int HttpTimeoutMs = 60000;
+
+        /// <summary>
+        /// The only files an update may place next to the exe (no paths, no
+        /// config.json: room settings stay local). Same names as on the USB stick.
+        /// </summary>
+        public static readonly string[] AssetNames = new string[]
+        {
+            "bootanimation.zip", "bootlogo.jpg", "intro.zip", "nosignal.apk"
+        };
 
         public static string CurrentExePath
         {
@@ -148,6 +181,88 @@ namespace BenQPower
             return newPath;
         }
 
+        /// <summary>
+        /// Downloads the display files from the signed manifest that differ from
+        /// the local copy next to the exe, checks each SHA-256 and writes them as
+        /// &lt;name&gt;.new. Returns the target paths to pass to <see cref="ApplyFiles"/>.
+        /// Nothing is replaced yet; on any error the .new files are removed.
+        /// </summary>
+        public static string[] StageFiles(UpdateManifest m, Uri manifestUri)
+        {
+            if (m.Files == null || m.Files.Length == 0) return new string[0];
+            string dir = Path.GetDirectoryName(CurrentExePath);
+            System.Collections.Generic.List<string> staged = new System.Collections.Generic.List<string>();
+            try
+            {
+                foreach (UpdateFile f in m.Files)
+                {
+                    string target = Path.Combine(dir, f.Name);
+                    if (File.Exists(target) && string.Equals(Sha256Hex(File.ReadAllBytes(target)), f.Sha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Logger.Info("Display file " + f.Name + " is up to date.");
+                        continue;
+                    }
+                    Uri uri = new Uri(manifestUri, f.Name);
+                    if (uri.Scheme != Uri.UriSchemeHttps)
+                        throw new InvalidDataException("File URL must be https: " + uri);
+                    Logger.Info("Downloading " + uri);
+                    byte[] data = Download(uri, MaxAssetBytes);
+                    string hash = Sha256Hex(data);
+                    if (!string.Equals(hash, f.Sha256, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("SHA-256 mismatch for " + f.Name + ": expected " + f.Sha256 + ", got " + hash + ". Update rejected.");
+                    File.WriteAllBytes(target + ".new", data);
+                    staged.Add(target);
+                    Logger.Info("Display file " + f.Name + " verified (" + data.Length + " bytes).");
+                }
+            }
+            catch
+            {
+                DiscardFiles(staged.ToArray());
+                throw;
+            }
+            return staged.ToArray();
+        }
+
+        /// <summary>Moves the staged &lt;name&gt;.new files into place.</summary>
+        public static void ApplyFiles(string[] staged)
+        {
+            foreach (string target in staged)
+            {
+                if (File.Exists(target)) File.Delete(target);
+                File.Move(target + ".new", target);
+                Logger.Info("Installed display file " + Path.GetFileName(target)
+                    + "; ADB maintenance puts it on the display at its next run.");
+            }
+        }
+
+        /// <summary>Removes staged &lt;name&gt;.new files after a failed update.</summary>
+        public static void DiscardFiles(string[] staged)
+        {
+            foreach (string target in staged) TryDelete(target + ".new");
+        }
+
+        /// <summary>
+        /// Downloads and verifies everything in the signed manifest, then installs
+        /// the display files and the new exe. Nothing is replaced unless all
+        /// downloads are verified.
+        /// </summary>
+        public static void DownloadAndInstall(UpdateManifest m, Uri manifestUri)
+        {
+            string[] staged = StageFiles(m, manifestUri);
+            string newPath;
+            try
+            {
+                newPath = DownloadAndVerify(m, manifestUri);
+            }
+            catch
+            {
+                DiscardFiles(staged);
+                throw;
+            }
+            ApplyFiles(staged);
+            SwapIn(newPath);
+        }
+
         /// <summary>Replaces the current executable with <paramref name="newPath"/>. Rolls back on failure.</summary>
         public static void SwapIn(string newPath)
         {
@@ -194,6 +309,12 @@ namespace BenQPower
             if (File.Exists(old) && TryDelete(old)) Logger.Info("Removed " + Path.GetFileName(old) + ".");
             string stale = CurrentExePath + ".new";
             if (File.Exists(stale)) TryDelete(stale);
+            string dir = Path.GetDirectoryName(CurrentExePath);
+            foreach (string name in AssetNames)
+            {
+                string staleAsset = Path.Combine(dir, name + ".new");
+                if (File.Exists(staleAsset)) TryDelete(staleAsset);
+            }
         }
 
         // ------------------------------------------------------------------
@@ -240,6 +361,22 @@ namespace BenQPower
             m.Url = string.IsNullOrEmpty(url) ? Path.GetFileName(exePath) : url;
             m.Sha256 = Sha256Hex(exe);
 
+            // Display files next to the exe go into the release too.
+            string dir = Path.GetDirectoryName(exePath);
+            System.Collections.Generic.List<UpdateFile> files = new System.Collections.Generic.List<UpdateFile>();
+            foreach (string name in AssetNames)
+            {
+                string p = Path.Combine(dir, name);
+                if (!File.Exists(p)) continue;
+                byte[] data = File.ReadAllBytes(p);
+                UpdateFile f = new UpdateFile();
+                f.Name = name;
+                f.Sha256 = Sha256Hex(data);
+                f.Size = data.LongLength;
+                files.Add(f);
+            }
+            if (files.Count > 0) m.Files = files.ToArray();
+
             byte[] manifestBytes;
             using (MemoryStream ms = new MemoryStream())
             {
@@ -263,17 +400,22 @@ namespace BenQPower
                 }
             }
 
-            string dir = Path.GetDirectoryName(exePath);
             string manifestPath = Path.Combine(dir, "update.json");
             File.WriteAllBytes(manifestPath, manifestBytes);
             File.WriteAllText(manifestPath + ".sig", Convert.ToBase64String(signature), Encoding.ASCII);
 
             Console.WriteLine("Version " + m.Version + ", sha256 " + m.Sha256);
+            foreach (UpdateFile f in files)
+                Console.WriteLine("Display file " + f.Name + " (" + f.Size + " bytes), sha256 " + f.Sha256);
+            if (files.Count == 0)
+                Console.WriteLine("No display files next to the exe (" + string.Join(", ", AssetNames) + "); only the exe is updated.");
             Console.WriteLine("Wrote " + manifestPath);
             Console.WriteLine("Wrote " + manifestPath + ".sig");
             Console.WriteLine();
-            Console.WriteLine("Create GitHub release v" + v.ToString(3) + " and upload these three assets:");
-            Console.WriteLine("  " + Path.GetFileName(exePath) + ", update.json, update.json.sig");
+            StringBuilder assets = new StringBuilder(Path.GetFileName(exePath) + ", update.json, update.json.sig");
+            foreach (UpdateFile f in files) assets.Append(", ").Append(f.Name);
+            Console.WriteLine("Create GitHub release v" + v.ToString(3) + " and upload these " + (3 + files.Count) + " assets:");
+            Console.WriteLine("  " + assets);
             if (string.IsNullOrEmpty(UpdateKey.PublicKeyXml))
                 Console.WriteLine("WARNING: this build has no public key in UpdateKey.cs; installed copies cannot verify updates.");
             return 0;
@@ -306,6 +448,21 @@ namespace BenQPower
             if (m == null || string.IsNullOrEmpty(m.Version) || string.IsNullOrEmpty(m.Url) || string.IsNullOrEmpty(m.Sha256))
                 throw new InvalidDataException("update.json is missing version, url or sha256.");
             new Version(m.Version); // Throws on a malformed version.
+            if (m.Files != null)
+            {
+                System.Collections.Generic.Dictionary<string, bool> seen = new System.Collections.Generic.Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                foreach (UpdateFile f in m.Files)
+                {
+                    // Names come from a fixed list: no paths, nothing else can be written.
+                    if (f == null || Array.IndexOf(AssetNames, f.Name) < 0)
+                        throw new InvalidDataException("update.json lists a file that is not allowed: " + (f == null ? "null" : f.Name));
+                    if (seen.ContainsKey(f.Name))
+                        throw new InvalidDataException("update.json lists " + f.Name + " twice.");
+                    seen[f.Name] = true;
+                    if (f.Sha256 == null || f.Sha256.Length != 64)
+                        throw new InvalidDataException("update.json has no valid sha256 for " + f.Name + ".");
+                }
+            }
             return m;
         }
 
@@ -462,8 +619,7 @@ namespace BenQPower
                     Logger.Info("No update available.");
                     return;
                 }
-                string newPath = Updater.DownloadAndVerify(m, manifestUri);
-                Updater.SwapIn(newPath);
+                Updater.DownloadAndInstall(m, manifestUri);
                 Restart();
             }
             catch (Exception ex)

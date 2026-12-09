@@ -479,6 +479,32 @@ namespace BenQPower
             get { return Resolve(NoSignalImage.Length > 0 ? NoSignalImage : BootLogo); }
         }
 
+        /// <summary>
+        /// For the background app: an empty bootAnimation, bootLogo, noSignalApp or
+        /// introFrames uses the file with the standard name next to the exe when it
+        /// is there. Such a file is placed by the setup, the USB stick or a signed
+        /// online update, so a display file shipped later is picked up without
+        /// editing config.json. Has an effect only with adbEnabled.
+        /// Returns the names that were filled in.
+        /// </summary>
+        public string[] UseDisplayFilesNextToExe()
+        {
+            System.Collections.Generic.List<string> used = new System.Collections.Generic.List<string>();
+            BootAnimation = FillFromExeFolder(BootAnimation, "bootanimation.zip", used);
+            BootLogo = FillFromExeFolder(BootLogo, "bootlogo.jpg", used);
+            NoSignalApp = FillFromExeFolder(NoSignalApp, "nosignal.apk", used);
+            IntroFrames = FillFromExeFolder(IntroFrames, "intro.zip", used);
+            return used.ToArray();
+        }
+
+        private static string FillFromExeFolder(string value, string name, System.Collections.Generic.List<string> used)
+        {
+            if (!string.IsNullOrEmpty(value)) return value;
+            if (!File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name))) return value;
+            used.Add(name);
+            return name;
+        }
+
         private static string Resolve(string path)
         {
             if (string.IsNullOrEmpty(path)) return null;

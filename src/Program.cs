@@ -107,6 +107,9 @@ namespace BenQPower
                 Config cfg = Config.Load(configPath);
                 Logger.Init(cfg.ExpandedLogDirectory, cfg.LogMaxSizeKb, cfg.LogKeepFiles, interactive);
                 Logger.Info("BenQPower " + Assembly.GetExecutingAssembly().GetName().Version + " (" + mode + "), config " + cfg.SourcePath);
+                string[] delivered = cfg.UseDisplayFilesNextToExe();
+                if (delivered.Length > 0)
+                    Logger.Info("Using display files next to the exe (not set in config.json): " + string.Join(", ", delivered));
                 Logger.Info("Settings: " + cfg);
                 // Helps to tell a SYSTEM (session 0) run from a user-session run in the log.
                 Logger.Info("Running as " + System.Security.Principal.WindowsIdentity.GetCurrent().Name
@@ -165,8 +168,7 @@ namespace BenQPower
             if (!install) return 0;
 
             Updater.CleanupOld();
-            string newPath = Updater.DownloadAndVerify(m, manifestUri);
-            Updater.SwapIn(newPath);
+            Updater.DownloadAndInstall(m, manifestUri);
             Logger.Info("Updated to " + m.Version + ". A running background instance switches to it at its next update check,"
                 + " or restart it now: schtasks /End /TN " + TaskInstaller.TaskName + " & schtasks /Run /TN " + TaskInstaller.TaskName);
             return 0;

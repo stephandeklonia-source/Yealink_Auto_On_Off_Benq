@@ -427,7 +427,10 @@ to every room. That is why:
 * The matching **public key is compiled into the exe** (`src/UpdateKey.cs`). It is not read
   from `config.json`, so editing the config cannot change who is trusted.
 * The signed manifest contains the **SHA-256** and the **version** of the new exe. Both are
-  checked after the download.
+  checked after the download. It also pins the SHA-256 of every display file in the release.
+* An update may only write `BenQPower.exe` and the display files `bootanimation.zip`,
+  `bootlogo.jpg`, `intro.zip` and `nosignal.apk` (fixed names, no paths). `config.json`
+  is never changed by an online update.
 * Only a **newer** version is installed. An old signed manifest cannot be used to downgrade.
 * Without a compiled-in public key, self-update is off and the log says why.
 
@@ -435,9 +438,15 @@ to every room. That is why:
 
 1. Every day at `updateTimeOfDay` (default 22:30 local time) it downloads `update.json` + `.sig` and verifies the signature.
 2. If the version is newer, it downloads the exe and checks the SHA-256 and the assembly version.
-3. It renames the running `BenQPower.exe` to `BenQPower.exe.old` (Windows allows renaming a
+   It also downloads every display file from the manifest that differs from the copy next to
+   the exe, and checks its SHA-256. Nothing is replaced unless all downloads check out.
+3. It puts the display files next to the exe. ADB maintenance then copies them to the display
+   (compared by MD5). An empty `bootAnimation`, `bootLogo`, `noSignalApp` or `introFrames`
+   in `config.json` uses the file with the standard name next to the exe, so a file that a
+   room did not have before is used too (only with `adbEnabled`).
+4. It renames the running `BenQPower.exe` to `BenQPower.exe.old` (Windows allows renaming a
    running exe) and moves the new file into place.
-4. It starts the new exe with `--after-update` and exits. The new instance waits for the old one
+5. It starts the new exe with `--after-update` and exits. The new instance waits for the old one
    to release the single-instance mutex. At the next check it deletes `BenQPower.exe.old`.
 
 If anything fails, the current version keeps running and it tries again at the next check.
@@ -468,17 +477,24 @@ bin\BenQPower.exe --keygen C:\BenQPowerKeys
 ### Publishing a release (maintainer)
 
 1. Bump `AssemblyVersion` **and** `AssemblyFileVersion` in `src/Program.cs` (e.g. `0.3.0.0`).
-2. Run `build.cmd`.
-3. Create the signed manifest:
+   Also for a release that only changes an animation: rooms only install a newer version.
+2. Run `build.cmd` and have `BenQPower.exe` Authenticode-signed (and `BenQPowerSetup.exe`
+   for the USB stick, built after the exe is signed).
+3. Put the display files that every room should have next to the exe in `bin\`
+   (`bootanimation.zip`, `bootlogo.jpg`, `intro.zip`, `nosignal.apk`). Leave out a file to
+   keep what the rooms have now.
+4. Create the signed manifest (after signing, because it hashes the signed exe):
 
    ```bat
    bin\BenQPower.exe --make-release bin\BenQPower.exe C:\BenQPowerKeys\benqpower-private.xml
    ```
 
-   This writes `bin\update.json` and `bin\update.json.sig`.
-4. On GitHub: **Releases → Draft a new release**, tag `v0.3.0`, and upload the three assets
-   `BenQPower.exe`, `update.json` and `update.json.sig`. Publish it as the **latest** release.
-   Do not mark it as a pre-release, because `releases/latest` skips pre-releases.
+   This writes `bin\update.json` and `bin\update.json.sig` and lists the display files it
+   included.
+5. On GitHub: **Releases → Draft a new release**, tag `v0.3.0`, and upload `BenQPower.exe`,
+   `update.json`, `update.json.sig` and every display file the command listed. Publish it as
+   the **latest** release. Do not mark it as a pre-release, because `releases/latest` skips
+   pre-releases.
 
 Rooms pick it up at the next `updateTimeOfDay` (22:30). If the PC was asleep at that time,
 the check runs as soon as it wakes up. To force it on one room PC, run
