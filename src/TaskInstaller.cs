@@ -28,7 +28,19 @@ namespace BenQPower
                 ? ""
                 : "--config \"" + Path.GetFullPath(configPath) + "\"";
 
-            EnsureLogDirectoryWritable(configPath);
+            Config cfg = null;
+            try
+            {
+                cfg = Config.Load(configPath);
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn("Could not read config (" + ex.Message + "); using defaults for folder permissions.");
+            }
+
+            EnsureLogDirectoryWritable(cfg);
+            if (cfg != null && cfg.UpdateEnabled)
+                EnsureInstallDirectoryWritable(Path.GetDirectoryName(exe), userId);
 
             string xml = BuildTaskXml(exe, arguments, Path.GetDirectoryName(exe), userId);
             string xmlPath = Path.Combine(Path.GetTempPath(), "BenQPower-task.xml");
@@ -69,17 +81,11 @@ namespace BenQPower
         /// %ProgramData% by an admin is not writable for normal users by
         /// default, so grant the built-in Users group Modify on the log folder.
         /// </summary>
-        private static void EnsureLogDirectoryWritable(string configPath)
+        private static void EnsureLogDirectoryWritable(Config cfg)
         {
-            string dir = Environment.ExpandEnvironmentVariables(@"%ProgramData%\BenQPower");
-            try
-            {
-                dir = Config.Load(configPath).ExpandedLogDirectory;
-            }
-            catch (Exception ex)
-            {
-                Logger.Warn("Could not read config (" + ex.Message + "); using default log folder " + dir);
-            }
+            string dir = cfg != null
+                ? cfg.ExpandedLogDirectory
+                : Environment.ExpandEnvironmentVariables(@"%ProgramData%\BenQPower");
 
             try
             {
@@ -97,6 +103,31 @@ namespace BenQPower
             {
                 Logger.Warn("Could not set permissions on " + dir + " (" + ex.Message + "). "
                     + "If logging fails for the task user, run: icacls \"" + dir + "\" /grant *S-1-5-32-545:(OI)(CI)M");
+            }
+        }
+
+        /// <summary>
+        /// Self-update replaces BenQPower.exe in place, so the task user needs
+        /// Modify on the program folder. Only that user is granted access (not
+        /// all Users), and only when updateEnabled is true.
+        /// </summary>
+        private static void EnsureInstallDirectoryWritable(string dir, string userId)
+        {
+            try
+            {
+                SecurityIdentifier sid = (SecurityIdentifier)new NTAccount(userId).Translate(typeof(SecurityIdentifier));
+                DirectoryInfo di = new DirectoryInfo(dir);
+                DirectorySecurity sec = di.GetAccessControl();
+                sec.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.Modify,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                di.SetAccessControl(sec);
+                Logger.Info("Granted " + userId + " modify access on " + dir + " (needed for self-update).");
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn("Could not grant " + userId + " access on " + dir + " (" + ex.Message + "). "
+                    + "Self-update will fail until you run: icacls \"" + dir + "\" /grant \"" + userId + "\":(OI)(CI)M");
             }
         }
 

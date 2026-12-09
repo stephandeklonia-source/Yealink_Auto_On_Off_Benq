@@ -86,6 +86,22 @@ namespace BenQPower
         [DataMember(Name = "logKeepFiles")]
         public int LogKeepFiles;
 
+        /// <summary>Enable the periodic self-update check (also needs a public key in UpdateKey.cs).</summary>
+        [DataMember(Name = "updateEnabled")]
+        public bool UpdateEnabled;
+
+        /// <summary>HTTPS URL of the signed update.json; update.json.sig must sit next to it.</summary>
+        [DataMember(Name = "updateManifestUrl")]
+        public string UpdateManifestUrl;
+
+        /// <summary>Hours between update checks (1..720).</summary>
+        [DataMember(Name = "updateCheckHours")]
+        public int UpdateCheckHours;
+
+        /// <summary>Minutes after startup before the first update check (1..1440).</summary>
+        [DataMember(Name = "updateInitialDelayMinutes")]
+        public int UpdateInitialDelayMinutes;
+
         /// <summary>Path the configuration was loaded from (not serialized).</summary>
         [IgnoreDataMember]
         public string SourcePath;
@@ -185,6 +201,10 @@ namespace BenQPower
             LogDirectory = @"%ProgramData%\BenQPower";
             LogMaxSizeKb = 1024;
             LogKeepFiles = 5;
+            UpdateEnabled = false;
+            UpdateManifestUrl = "https://github.com/stephandeklonia-source/Yealink_Auto_On_Off_Benq/releases/latest/download/update.json";
+            UpdateCheckHours = 24;
+            UpdateInitialDelayMinutes = 5;
         }
 
         private void Validate()
@@ -206,6 +226,8 @@ namespace BenQPower
             if (string.IsNullOrEmpty(LogDirectory)) LogDirectory = @"%ProgramData%\BenQPower";
             if (OffDelaySeconds < 0) OffDelaySeconds = 0;
             if (OnDelaySeconds < 0) OnDelaySeconds = 0;
+            UpdateCheckHours = Math.Max(1, Math.Min(720, UpdateCheckHours));
+            UpdateInitialDelayMinutes = Math.Max(1, Math.Min(1440, UpdateInitialDelayMinutes));
             CheckValue("onValue", OnValue);
             CheckValue("offValue", OffValue);
         }
@@ -233,6 +255,8 @@ namespace BenQPower
             sb.Append(" requireAck=").Append(RequireAck);
             sb.Append(" sendStateOnStartup=").Append(SendStateOnStartup);
             sb.Append(" sendOffOnSuspend=").Append(SendOffOnSuspend);
+            sb.Append(" updateEnabled=").Append(UpdateEnabled);
+            if (UpdateEnabled) sb.Append(" updateEvery=").Append(UpdateCheckHours).Append('h');
             return sb.ToString();
         }
     }

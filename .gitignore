@@ -16,3 +16,11 @@ config.json
 # Logs
 *.log
 log*.txt
+
+# Update signing keys: the private key must NEVER be committed
+*private*.xml
+keys/
+
+# Release artifacts produced by --make-release
+update.json
+update.json.sig
