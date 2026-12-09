@@ -129,6 +129,11 @@ the first build. JSON does not allow comments, so the fields are explained here:
 | `inputDiagnostics` | `false` | Diagnostics: log every burst of input in the session with its source: `touch` (HID digitizer, e.g. the MTouch), `mouse`, `mouse-from-touch`, `mouse-injected` / `keyboard-injected` (software, no device) and `no-raw-input`. Used to see whether the Yealink motion sensor wakes the room with simulated input, before a "screen on only after a touch" option is built. Only works when the task runs as the user, not as SYSTEM. |
 | `logDirectory` | `%ProgramData%\BenQPower` | Log folder (environment variables are expanded). |
 | `logMaxSizeKb` / `logKeepFiles` | `1024` / `5` | Rotation: `log.txt` → `log.1.txt` … `log.5.txt`. |
+| `updateEnabled` | `false` | Check for updates periodically and install them. See [Self-update](#self-update). |
+| `updateManifestUrl` | latest GitHub release of this repo | HTTPS URL of the signed `update.json`. `update.json.sig` must be next to it. |
+| `updateTimeOfDay` | `"22:30"` | Daily check at this local time (`HH:mm`, 24-hour), outside meeting hours. Empty = use the interval below. |
+| `updateCheckHours` | `24` | Hours between checks (1–720), only when `updateTimeOfDay` is empty. |
+| `updateInitialDelayMinutes` | `5` | First check this many minutes after start (1–1440), only when `updateTimeOfDay` is empty. |
 
 Use `--config <path>` to load a different file.
 
@@ -406,6 +411,77 @@ The app sees no event in that case. Options, roughly in order:
    sensor, or (if the GPU driver reports it) monitor power events. Ask before such a change is
    added, because it would need new dependencies or APIs.
 
+## Self-update
+
+BenQPower can update itself from the **GitHub Releases** of this (public) repository. It checks
+`https://github.com/stephandeklonia-source/Yealink_Auto_On_Off_Benq/releases/latest/download/update.json`.
+
+### How it stays safe
+
+Downloading code from the internet to a meeting-room PC needs more than HTTPS. Anyone who
+can publish a release on the repo (or a compromised GitHub account) could otherwise push code
+to every room. That is why:
+
+* `update.json` must be **signed** with an RSA-3072 private key that you keep **offline**.
+  The signature is in `update.json.sig`.
+* The matching **public key is compiled into the exe** (`src/UpdateKey.cs`). It is not read
+  from `config.json`, so editing the config cannot change who is trusted.
+* The signed manifest contains the **SHA-256** and the **version** of the new exe. Both are
+  checked after the download.
+* Only a **newer** version is installed. An old signed manifest cannot be used to downgrade.
+* Without a compiled-in public key, self-update is off and the log says why.
+
+### Install flow
+
+1. Every day at `updateTimeOfDay` (default 22:30 local time) it downloads `update.json` + `.sig` and verifies the signature.
+2. If the version is newer, it downloads the exe and checks the SHA-256 and the assembly version.
+3. It renames the running `BenQPower.exe` to `BenQPower.exe.old` (Windows allows renaming a
+   running exe) and moves the new file into place.
+4. It starts the new exe with `--after-update` and exits. The new instance waits for the old one
+   to release the single-instance mutex. At the next check it deletes `BenQPower.exe.old`.
+
+If anything fails, the current version keeps running and it tries again at the next check.
+To roll back by hand: end the task, rename `BenQPower.exe.old` back to `BenQPower.exe`, and
+start the task again.
+
+The task user (e.g. `Skype`) must be able to write to the program folder. `--install` grants
+**only that user** Modify on the folder of `BenQPower.exe`, and only when `updateEnabled` is
+`true` in the config. Run `--install` again after turning updates on.
+
+### One-time setup (maintainer)
+
+```bat
+rem 1. Create the signing key pair, on your own PC, outside the repository
+bin\BenQPower.exe --keygen C:\BenQPowerKeys
+```
+
+2. Paste the printed `PublicKeyXml` line into `src\UpdateKey.cs`, rebuild, and install **that**
+   build on the room PCs by hand. Older builds without the key cannot verify updates.
+3. Keep `benqpower-private.xml` offline and backed up (e.g. in a password manager).
+   Never commit it; `.gitignore` excludes `*private*.xml`. If you lose it, you have to install
+   a build with a new public key by hand on every room PC.
+4. Set `"updateEnabled": true` in `config.json` and run `--install` again (folder permissions).
+
+### Publishing a release (maintainer)
+
+1. Bump `AssemblyVersion` **and** `AssemblyFileVersion` in `src/Program.cs` (e.g. `0.3.0.0`).
+2. Run `build.cmd`.
+3. Create the signed manifest:
+
+   ```bat
+   bin\BenQPower.exe --make-release bin\BenQPower.exe C:\BenQPowerKeys\benqpower-private.xml
+   ```
+
+   This writes `bin\update.json` and `bin\update.json.sig`.
+4. On GitHub: **Releases → Draft a new release**, tag `v0.3.0`, and upload the three assets
+   `BenQPower.exe`, `update.json` and `update.json.sig`. Publish it as the **latest** release.
+   Do not mark it as a pre-release, because `releases/latest` skips pre-releases.
+
+Rooms pick it up at the next `updateTimeOfDay` (22:30). If the PC was asleep at that time,
+the check runs as soon as it wakes up. To force it on one room PC, run
+`BenQPower.exe --update` from a prompt (the background instance restarts into the new exe at
+its next check). Run `BenQPower.exe --check-update` to only see whether an update is available.
+
 ## Command line
 
 ```
@@ -417,6 +493,11 @@ BenQPower.exe --uninstall          remove the scheduled task
 BenQPower.exe --maintain           run the ADB display maintenance once
 BenQPower.exe --usb-update         install a signed update from the BenQUpdate stick
                                    (normally started by the BenQPowerUpdate task, as SYSTEM)
+BenQPower.exe --update             check for, verify and install an update now
+BenQPower.exe --check-update       only report whether an update is available
+BenQPower.exe --keygen <dir>       create the update signing key pair (maintainer)
+BenQPower.exe --make-release <exe> <privateKey.xml> [url]
+                                   write signed update.json + update.json.sig (maintainer)
 BenQPower.exe --config <path>      use a specific config file (works with all modes)
 BenQPower.exe --help
 ```
@@ -433,6 +514,8 @@ src/Logger.cs           rotating file log
 src/DisplayMaintenance.cs  adb.exe wrapper and display maintenance (clock, time zone, apps)
 src/TaskInstaller.cs    scheduled task XML + schtasks.exe (main task and BenQPowerUpdate)
 src/UsbUpdate.cs        BenQUpdate stick watcher, signature check, update result on the stick
+src/Updater.cs          signed self-update from GitHub Releases, --keygen, --make-release
+src/UpdateKey.cs        compiled-in public key for update verification
 setup/SetupProgram.cs   entry point of BenQPowerSetup.exe (admin check)
 setup/SetupWizard.cs    WinForms wizard: settings, test, install, uninstall
 setup/setup.manifest    requireAdministrator manifest for the setup

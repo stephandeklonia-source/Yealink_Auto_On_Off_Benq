@@ -1,0 +1,487 @@
+using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Reflection;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+
+namespace BenQPower
+{
+    /// <summary>Content of update.json, published as a GitHub release asset.</summary>
+    [DataContract]
+    public sealed class UpdateManifest
+    {
+        /// <summary>Assembly version of the new executable, e.g. "0.2.0.0".</summary>
+        [DataMember(Name = "version")]
+        public string Version;
+
+        /// <summary>Download URL of the executable. May be relative to the manifest URL.</summary>
+        [DataMember(Name = "url")]
+        public string Url;
+
+        /// <summary>SHA-256 of the executable, lower-case hex.</summary>
+        [DataMember(Name = "sha256")]
+        public string Sha256;
+
+        /// <summary>Optional release notes (logged only).</summary>
+        [DataMember(Name = "notes")]
+        public string Notes;
+    }
+
+    /// <summary>
+    /// Self-update from a public URL (by default the "latest" GitHub release).
+    ///
+    /// Trust model:
+    ///  - update.json is signed with an offline RSA private key (update.json.sig,
+    ///    RSA-SHA256, base64). The public key is compiled in (UpdateKey.cs).
+    ///  - The signed manifest pins the SHA-256 and the version of the executable.
+    ///  - Only versions newer than the running one are installed (no downgrade or
+    ///    replay of an old signed manifest).
+    /// HTTPS alone is not trusted: whoever can publish a release on the repo
+    /// could otherwise push code to every room.
+    ///
+    /// Install: the running exe is renamed to .old (Windows allows renaming a
+    /// running executable), the verified download is moved into place and the
+    /// new version is started with --after-update. It waits for this process to
+    /// release the single-instance mutex.
+    /// </summary>
+    public static class Updater
+    {
+        private const int MaxManifestBytes = 64 * 1024;
+        private const int MaxSignatureBytes = 16 * 1024;
+        private const int MaxExeBytes = 32 * 1024 * 1024;
+        private const int HttpTimeoutMs = 60000;
+
+        public static string CurrentExePath
+        {
+            get { return Assembly.GetExecutingAssembly().Location; }
+        }
+
+        public static Version RunningVersion
+        {
+            get { return Assembly.GetExecutingAssembly().GetName().Version; }
+        }
+
+        /// <summary>Returns null if self-update can run, otherwise the reason why not.</summary>
+        public static string WhyNotConfigured(Config cfg)
+        {
+            if (string.IsNullOrEmpty(UpdateKey.PublicKeyXml))
+                return "no update public key compiled in (src/UpdateKey.cs)";
+            if (string.IsNullOrEmpty(cfg.UpdateManifestUrl))
+                return "updateManifestUrl is empty";
+            Uri u;
+            if (!Uri.TryCreate(cfg.UpdateManifestUrl, UriKind.Absolute, out u) || u.Scheme != Uri.UriSchemeHttps)
+                return "updateManifestUrl must be an absolute https:// URL";
+            return null;
+        }
+
+        /// <summary>
+        /// Downloads and verifies the manifest. Returns it if it offers a version
+        /// newer than <paramref name="than"/>, otherwise null. Throws on errors,
+        /// including an invalid signature.
+        /// </summary>
+        public static UpdateManifest CheckForUpdate(Config cfg, Version than, out Uri manifestUri)
+        {
+            EnableTls12();
+            manifestUri = new Uri(cfg.UpdateManifestUrl);
+            Logger.Info("Update check: " + manifestUri);
+
+            byte[] manifestBytes = Download(manifestUri, MaxManifestBytes);
+            byte[] sigBytes = Download(new Uri(manifestUri.AbsoluteUri + ".sig"), MaxSignatureBytes);
+
+            byte[] signature;
+            try
+            {
+                signature = Convert.FromBase64String(Encoding.ASCII.GetString(sigBytes).Trim());
+            }
+            catch (FormatException)
+            {
+                throw new InvalidDataException("update.json.sig is not valid base64.");
+            }
+            if (!VerifySignature(manifestBytes, signature))
+                throw new InvalidDataException("update.json signature is INVALID. Update rejected.");
+
+            UpdateManifest m = ParseManifest(manifestBytes);
+            Version offered = new Version(m.Version);
+            Logger.Info("Signed manifest OK: version " + offered + ", running " + than
+                + (string.IsNullOrEmpty(m.Notes) ? "" : ", notes: " + m.Notes));
+            return offered > than ? m : null;
+        }
+
+        /// <summary>
+        /// Downloads the executable next to the current one as .new, checks the
+        /// SHA-256 and the assembly version from the signed manifest, and
+        /// returns its path. Deletes the file again on any mismatch.
+        /// </summary>
+        public static string DownloadAndVerify(UpdateManifest m, Uri manifestUri)
+        {
+            Uri exeUri = new Uri(manifestUri, m.Url);
+            if (exeUri.Scheme != Uri.UriSchemeHttps)
+                throw new InvalidDataException("Executable URL must be https: " + exeUri);
+
+            Logger.Info("Downloading " + exeUri);
+            byte[] exe = Download(exeUri, MaxExeBytes);
+
+            string hash = Sha256Hex(exe);
+            if (!string.Equals(hash, m.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("SHA-256 mismatch: expected " + m.Sha256 + ", got " + hash + ". Update rejected.");
+
+            string newPath = CurrentExePath + ".new";
+            File.WriteAllBytes(newPath, exe);
+            try
+            {
+                Version fileVersion = AssemblyName.GetAssemblyName(newPath).Version;
+                if (fileVersion != new Version(m.Version))
+                    throw new InvalidDataException("Downloaded assembly is version " + fileVersion + ", manifest says " + m.Version + ".");
+            }
+            catch
+            {
+                TryDelete(newPath);
+                throw;
+            }
+            Logger.Info("Download verified (" + exe.Length + " bytes, sha256 " + hash + ").");
+            return newPath;
+        }
+
+        /// <summary>Replaces the current executable with <paramref name="newPath"/>. Rolls back on failure.</summary>
+        public static void SwapIn(string newPath)
+        {
+            string current = CurrentExePath;
+            string old = current + ".old";
+
+            if (File.Exists(old)) File.Delete(old); // Fails if an older instance still runs from it.
+            File.Move(current, old);
+            try
+            {
+                File.Move(newPath, current);
+            }
+            catch
+            {
+                File.Move(old, current);
+                throw;
+            }
+            Logger.Info("Installed new executable; previous version kept as " + Path.GetFileName(old) + ".");
+        }
+
+        /// <summary>Starts the (new) executable with the same arguments plus --after-update.</summary>
+        public static void StartNewInstance()
+        {
+            string[] all = Environment.GetCommandLineArgs();
+            StringBuilder args = new StringBuilder();
+            for (int i = 1; i < all.Length; i++)
+            {
+                if (string.Equals(all[i], "--after-update", StringComparison.OrdinalIgnoreCase)) continue;
+                args.Append(Quote(all[i])).Append(' ');
+            }
+            args.Append("--after-update");
+
+            ProcessStartInfo psi = new ProcessStartInfo(CurrentExePath, args.ToString());
+            psi.UseShellExecute = false;
+            psi.WorkingDirectory = Path.GetDirectoryName(CurrentExePath);
+            Process.Start(psi);
+            Logger.Info("Started new instance: " + psi.FileName + " " + psi.Arguments);
+        }
+
+        /// <summary>Removes the .old executable left by a previous update, if possible.</summary>
+        public static void CleanupOld()
+        {
+            string old = CurrentExePath + ".old";
+            if (File.Exists(old) && TryDelete(old)) Logger.Info("Removed " + Path.GetFileName(old) + ".");
+            string stale = CurrentExePath + ".new";
+            if (File.Exists(stale)) TryDelete(stale);
+        }
+
+        // ------------------------------------------------------------------
+        // Release tooling (run on the maintainer's PC, not on the room PC)
+        // ------------------------------------------------------------------
+
+        /// <summary>--keygen: creates an RSA-3072 key pair in <paramref name="outDir"/>.</summary>
+        public static int KeyGen(string outDir)
+        {
+            Directory.CreateDirectory(outDir);
+            string priv = Path.Combine(outDir, "benqpower-private.xml");
+            string pub = Path.Combine(outDir, "benqpower-public.xml");
+            if (File.Exists(priv))
+            {
+                Console.WriteLine("Refusing to overwrite existing " + priv);
+                return 1;
+            }
+            using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider(3072))
+            {
+                rsa.PersistKeyInCsp = false;
+                File.WriteAllText(priv, rsa.ToXmlString(true), Encoding.ASCII);
+                File.WriteAllText(pub, rsa.ToXmlString(false), Encoding.ASCII);
+                Console.WriteLine("Private key: " + priv + "  (keep it offline, never commit it)");
+                Console.WriteLine("Public key:  " + pub);
+                Console.WriteLine();
+                Console.WriteLine("Put this line in src\\UpdateKey.cs and rebuild:");
+                Console.WriteLine("        public const string PublicKeyXml = \"" + rsa.ToXmlString(false) + "\";");
+            }
+            return 0;
+        }
+
+        /// <summary>
+        /// --make-release: writes update.json and update.json.sig next to
+        /// <paramref name="exePath"/>. The version is read from the executable.
+        /// </summary>
+        public static int MakeRelease(string exePath, string privateKeyPath, string url)
+        {
+            exePath = Path.GetFullPath(exePath);
+            byte[] exe = File.ReadAllBytes(exePath);
+            Version v = AssemblyName.GetAssemblyName(exePath).Version;
+
+            UpdateManifest m = new UpdateManifest();
+            m.Version = v.ToString();
+            m.Url = string.IsNullOrEmpty(url) ? Path.GetFileName(exePath) : url;
+            m.Sha256 = Sha256Hex(exe);
+
+            byte[] manifestBytes;
+            using (MemoryStream ms = new MemoryStream())
+            {
+                new DataContractJsonSerializer(typeof(UpdateManifest)).WriteObject(ms, m);
+                manifestBytes = ms.ToArray();
+            }
+
+            byte[] signature;
+            using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider())
+            {
+                rsa.PersistKeyInCsp = false;
+                rsa.FromXmlString(File.ReadAllText(privateKeyPath));
+                if (rsa.PublicOnly)
+                {
+                    Console.WriteLine("That is a public key; --make-release needs the private key.");
+                    return 1;
+                }
+                using (SHA256 sha = new SHA256CryptoServiceProvider())
+                {
+                    signature = rsa.SignData(manifestBytes, sha);
+                }
+            }
+
+            string dir = Path.GetDirectoryName(exePath);
+            string manifestPath = Path.Combine(dir, "update.json");
+            File.WriteAllBytes(manifestPath, manifestBytes);
+            File.WriteAllText(manifestPath + ".sig", Convert.ToBase64String(signature), Encoding.ASCII);
+
+            Console.WriteLine("Version " + m.Version + ", sha256 " + m.Sha256);
+            Console.WriteLine("Wrote " + manifestPath);
+            Console.WriteLine("Wrote " + manifestPath + ".sig");
+            Console.WriteLine();
+            Console.WriteLine("Create GitHub release v" + v.ToString(3) + " and upload these three assets:");
+            Console.WriteLine("  " + Path.GetFileName(exePath) + ", update.json, update.json.sig");
+            if (string.IsNullOrEmpty(UpdateKey.PublicKeyXml))
+                Console.WriteLine("WARNING: this build has no public key in UpdateKey.cs; installed copies cannot verify updates.");
+            return 0;
+        }
+
+        // ------------------------------------------------------------------
+        // Helpers
+        // ------------------------------------------------------------------
+
+        private static bool VerifySignature(byte[] data, byte[] signature)
+        {
+            using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider())
+            {
+                rsa.PersistKeyInCsp = false;
+                rsa.FromXmlString(UpdateKey.PublicKeyXml);
+                using (SHA256 sha = new SHA256CryptoServiceProvider())
+                {
+                    return rsa.VerifyData(data, sha, signature);
+                }
+            }
+        }
+
+        private static UpdateManifest ParseManifest(byte[] bytes)
+        {
+            UpdateManifest m;
+            using (MemoryStream ms = new MemoryStream(bytes))
+            {
+                m = (UpdateManifest)new DataContractJsonSerializer(typeof(UpdateManifest)).ReadObject(ms);
+            }
+            if (m == null || string.IsNullOrEmpty(m.Version) || string.IsNullOrEmpty(m.Url) || string.IsNullOrEmpty(m.Sha256))
+                throw new InvalidDataException("update.json is missing version, url or sha256.");
+            new Version(m.Version); // Throws on a malformed version.
+            return m;
+        }
+
+        private static byte[] Download(Uri uri, int maxBytes)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(uri);
+            req.Timeout = HttpTimeoutMs;
+            req.ReadWriteTimeout = HttpTimeoutMs;
+            req.AllowAutoRedirect = true; // GitHub redirects release downloads to its CDN.
+            req.UserAgent = "BenQPower/" + RunningVersion;
+            req.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
+
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (Stream s = resp.GetResponseStream())
+            using (MemoryStream ms = new MemoryStream())
+            {
+                byte[] buf = new byte[81920];
+                int n;
+                while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                {
+                    ms.Write(buf, 0, n);
+                    if (ms.Length > maxBytes)
+                        throw new InvalidDataException("Download larger than " + maxBytes + " bytes: " + uri);
+                }
+                return ms.ToArray();
+            }
+        }
+
+        private static void EnableTls12()
+        {
+            // .NET 4.x may default to TLS 1.0, which GitHub refuses.
+            // 3072 = SecurityProtocolType.Tls12 (no named constant on 4.0).
+            try
+            {
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+            }
+            catch (NotSupportedException)
+            {
+                Logger.Warn("TLS 1.2 not supported by this .NET runtime; update download may fail.");
+            }
+        }
+
+        private static string Sha256Hex(byte[] data)
+        {
+            using (SHA256 sha = new SHA256CryptoServiceProvider())
+            {
+                byte[] h = sha.ComputeHash(data);
+                StringBuilder sb = new StringBuilder(h.Length * 2);
+                foreach (byte b in h) sb.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+                return sb.ToString();
+            }
+        }
+
+        private static string Quote(string arg)
+        {
+            if (arg.Length > 0 && arg.IndexOfAny(new char[] { ' ', '\t', '"' }) < 0) return arg;
+            return "\"" + arg.Replace("\"", "\\\"") + "\"";
+        }
+
+        private static bool TryDelete(string path)
+        {
+            try { File.Delete(path); return true; }
+            catch { return false; }
+        }
+    }
+
+    /// <summary>
+    /// Update check in the background app: daily at a fixed local time
+    /// (updateTimeOfDay, e.g. "22:30") or, if that is empty, every
+    /// updateCheckHours. A one-minute tick compares against the wall clock, so
+    /// a check that was due while the PC slept runs right after resume.
+    /// When a verified update has been installed it starts the new version
+    /// and asks the UI thread to exit.
+    /// </summary>
+    public sealed class UpdateScheduler : IDisposable
+    {
+        private const int TickMs = 60 * 1000;
+
+        private readonly Config _cfg;
+        private readonly Action _requestExit;
+        private readonly Timer _timer;
+        private DateTime _nextDue;
+        private int _busy;
+        private bool _done;
+
+        public UpdateScheduler(Config cfg, Action requestExit)
+        {
+            _cfg = cfg;
+            _requestExit = requestExit;
+            DateTime now = DateTime.Now;
+            if (_cfg.UpdateTime.HasValue)
+            {
+                _nextDue = NextDailyTime(now, _cfg.UpdateTime.Value);
+                Logger.Info("Self-update enabled: daily at " + _cfg.UpdateTimeOfDay + ", next check " + Format(_nextDue) + ".");
+            }
+            else
+            {
+                _nextDue = now.AddMinutes(_cfg.UpdateInitialDelayMinutes);
+                Logger.Info("Self-update enabled: first check " + Format(_nextDue) + ", then every " + _cfg.UpdateCheckHours + " h.");
+            }
+            _timer = new Timer(OnTick, null, TickMs, TickMs);
+        }
+
+        private static DateTime NextDailyTime(DateTime now, TimeSpan timeOfDay)
+        {
+            DateTime today = now.Date + timeOfDay;
+            return today > now ? today : today.AddDays(1);
+        }
+
+        private static string Format(DateTime t)
+        {
+            return t.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        }
+
+        private void OnTick(object state)
+        {
+            if (_done || DateTime.Now < _nextDue) return;
+            if (Interlocked.Exchange(ref _busy, 1) == 1) return;
+            try
+            {
+                DateTime now = DateTime.Now;
+                _nextDue = _cfg.UpdateTime.HasValue
+                    ? NextDailyTime(now, _cfg.UpdateTime.Value)
+                    : now.AddHours(_cfg.UpdateCheckHours);
+                RunCheck();
+                if (!_done) Logger.Info("Next update check " + Format(_nextDue) + ".");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _busy, 0);
+            }
+        }
+
+        private void RunCheck()
+        {
+            try
+            {
+                Updater.CleanupOld();
+
+                // Someone may already have replaced the exe on disk (e.g. with
+                // --update from an admin prompt); then just restart into it.
+                Version onDisk = AssemblyName.GetAssemblyName(Updater.CurrentExePath).Version;
+                if (onDisk > Updater.RunningVersion)
+                {
+                    Logger.Info("Newer executable on disk (" + onDisk + "); restarting into it.");
+                    Restart();
+                    return;
+                }
+
+                Uri manifestUri;
+                UpdateManifest m = Updater.CheckForUpdate(_cfg, Updater.RunningVersion, out manifestUri);
+                if (m == null)
+                {
+                    Logger.Info("No update available.");
+                    return;
+                }
+                string newPath = Updater.DownloadAndVerify(m, manifestUri);
+                Updater.SwapIn(newPath);
+                Restart();
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("Update failed (will retry at the next check)", ex);
+            }
+        }
+
+        private void Restart()
+        {
+            Updater.StartNewInstance();
+            _done = true;
+            _requestExit();
+        }
+
+        public void Dispose()
+        {
+            _timer.Dispose();
+        }
+    }
+}
