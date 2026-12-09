@@ -73,6 +73,7 @@ namespace BenQPower.Setup
         private readonly CheckBox _startNow = new CheckBox();
         private readonly CheckBox _requireAck = new CheckBox();
         private readonly CheckBox _adbEnable = new CheckBox();
+        private readonly CheckBox _updateEnable = new CheckBox();
         private readonly Label _summary = new Label();
 
         // Page 4
@@ -90,7 +91,7 @@ namespace BenQPower.Setup
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(620, 470);
+            ClientSize = new Size(620, 530);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             BuildChrome();
@@ -145,18 +146,18 @@ namespace BenQPower.Setup
 
             Label bottomLine = new Label();
             bottomLine.BorderStyle = BorderStyle.Fixed3D;
-            bottomLine.SetBounds(0, 420, 620, 2);
+            bottomLine.SetBounds(0, 480, 620, 2);
 
             _back.Text = "< Vorige";
-            _back.SetBounds(340, 432, 85, 27);
+            _back.SetBounds(340, 492, 85, 27);
             _back.Click += delegate { if (_page > 0 && _page < 3) ShowPage(_page - 1); };
 
             _next.Text = "Volgende >";
-            _next.SetBounds(430, 432, 85, 27);
+            _next.SetBounds(430, 492, 85, 27);
             _next.Click += delegate { OnNext(); };
 
             _cancel.Text = "Annuleren";
-            _cancel.SetBounds(525, 432, 85, 27);
+            _cancel.SetBounds(525, 492, 85, 27);
             _cancel.Click += delegate { Close(); };
 
             Controls.Add(line);
@@ -171,7 +172,7 @@ namespace BenQPower.Setup
         private static Panel NewPage()
         {
             Panel p = new Panel();
-            p.SetBounds(0, 66, 620, 352);
+            p.SetBounds(0, 66, 620, 412);
             p.Visible = false;
             return p;
         }
@@ -336,7 +337,13 @@ namespace BenQPower.Setup
             _adbEnable.CheckedChanged += delegate { UpdateSummary(); };
             p.Controls.Add(_adbEnable);
 
-            _summary.SetBounds(20, 224, 580, 125);
+            _updateEnable.Text = "Automatisch updaten via GitHub (dagelijks, alleen door jou gesigneerde versies)";
+            _updateEnable.Checked = true;
+            _updateEnable.SetBounds(20, 224, 580, 22);
+            _updateEnable.CheckedChanged += delegate { UpdateSummary(); };
+            p.Controls.Add(_updateEnable);
+
+            _summary.SetBounds(20, 250, 580, 158);
 
             p.Controls.Add(_installDir); p.Controls.Add(_browse);
             p.Controls.Add(_runAsUser); p.Controls.Add(_runAsSystem);
@@ -488,6 +495,11 @@ namespace BenQPower.Setup
             c.LogDirectory = _baseConfig.LogDirectory;
             c.LogMaxSizeKb = _baseConfig.LogMaxSizeKb;
             c.LogKeepFiles = _baseConfig.LogKeepFiles;
+            c.UpdateEnabled = _updateEnable.Checked;
+            c.UpdateManifestUrl = _baseConfig.UpdateManifestUrl;
+            c.UpdateTimeOfDay = _baseConfig.UpdateTimeOfDay;
+            c.UpdateCheckHours = _baseConfig.UpdateCheckHours;
+            c.UpdateInitialDelayMinutes = _baseConfig.UpdateInitialDelayMinutes;
 
             c.DisplayHost = _host.Text.Trim();
             c.DisplayPort = (int)_port.Value;
@@ -535,6 +547,7 @@ namespace BenQPower.Setup
                     _displayId.Text = _baseConfig.DisplayId;
                     int idx = Array.IndexOf(InputValues, _baseConfig.InputValue ?? "");
                     _input.SelectedIndex = idx >= 0 ? idx : 0;
+                    _updateEnable.Checked = _baseConfig.UpdateEnabled;
                     if (_baseConfig.OffValue != "000")
                         Logger.Warn("Existing offValue " + _baseConfig.OffValue + " is not supported over LAN; the wizard uses 000.");
                     Logger.Info("Loaded existing configuration " + existing);
@@ -594,7 +607,12 @@ namespace BenQPower.Setup
             sb.Append("  \"introDelayMs\": ").Append(Num(c.IntroDelayMs)).Append(",\r\n\r\n");
             sb.Append("  \"logDirectory\": ").Append(JsonString(c.LogDirectory)).Append(",\r\n");
             sb.Append("  \"logMaxSizeKb\": ").Append(Num(c.LogMaxSizeKb)).Append(",\r\n");
-            sb.Append("  \"logKeepFiles\": ").Append(Num(c.LogKeepFiles)).Append("\r\n");
+            sb.Append("  \"logKeepFiles\": ").Append(Num(c.LogKeepFiles)).Append(",\r\n\r\n");
+            sb.Append("  \"updateEnabled\": ").Append(c.UpdateEnabled ? "true" : "false").Append(",\r\n");
+            sb.Append("  \"updateManifestUrl\": ").Append(JsonString(c.UpdateManifestUrl ?? "")).Append(",\r\n");
+            sb.Append("  \"updateTimeOfDay\": ").Append(JsonString(c.UpdateTimeOfDay ?? "")).Append(",\r\n");
+            sb.Append("  \"updateCheckHours\": ").Append(Num(c.UpdateCheckHours)).Append(",\r\n");
+            sb.Append("  \"updateInitialDelayMinutes\": ").Append(Num(c.UpdateInitialDelayMinutes)).Append("\r\n");
             sb.Append("}\r\n");
             return sb.ToString();
         }
@@ -778,6 +796,7 @@ namespace BenQPower.Setup
                 "  ADB-onderhoud: " + (_adbEnable.Checked ? "aan (" + DescribeAdb(_adbOutcome) + ")"
                     + (FindBootLogo() != null || FindBootAnimation() != null ? " + logo" : "")
                     + (FindNoSignalApp() != null ? " + no-signal" : "") + (FindIntro() != null ? " + intro" : "") + ", geluid uit" : "uit") + "\r\n" +
+                "  Updates:      " + (c.UpdateEnabled ? "automatisch, " + (string.IsNullOrEmpty(c.UpdateTimeOfDay) ? "elke " + c.UpdateCheckHours + " uur" : "dagelijks om " + c.UpdateTimeOfDay) : "uit") + "\r\n" +
                 "  Start:        " + (_runAsSystem.Checked ? "als SYSTEM bij opstarten" : "bij aanmelden van " + _taskUser.Text.Trim()) + "\r\n" +
                 "  Test UIT:     " + Describe(_offOutcome) + "\r\n" +
                 "  Test AAN:     " + Describe(_onOutcome) + "\r\n" +

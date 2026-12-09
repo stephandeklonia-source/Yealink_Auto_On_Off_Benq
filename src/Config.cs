@@ -181,7 +181,7 @@ namespace BenQPower
         [DataMember(Name = "logKeepFiles")]
         public int LogKeepFiles;
 
-        /// <summary>Enable the periodic self-update check (also needs a public key in UpdateKey.cs).</summary>
+        /// <summary>Enable the daily self-update check (default true; also needs a public key in UpdateKey.cs).</summary>
         [DataMember(Name = "updateEnabled")]
         public bool UpdateEnabled;
 
@@ -325,7 +325,9 @@ namespace BenQPower
             LogDirectory = @"%ProgramData%\BenQPower";
             LogMaxSizeKb = 1024;
             LogKeepFiles = 5;
-            UpdateEnabled = false;
+            // On by default: a config.json without "updateEnabled" (e.g. from 0.1.x)
+            // picks up signed updates. Without a key in UpdateKey.cs it only logs a warning.
+            UpdateEnabled = true;
             UpdateManifestUrl = "https://github.com/stephandeklonia-source/Yealink_Auto_On_Off_Benq/releases/latest/download/update.json";
             UpdateTimeOfDay = "22:30";
             UpdateCheckHours = 24;

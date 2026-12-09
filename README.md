@@ -129,7 +129,7 @@ the first build. JSON does not allow comments, so the fields are explained here:
 | `inputDiagnostics` | `false` | Diagnostics: log every burst of input in the session with its source: `touch` (HID digitizer, e.g. the MTouch), `mouse`, `mouse-from-touch`, `mouse-injected` / `keyboard-injected` (software, no device) and `no-raw-input`. Used to see whether the Yealink motion sensor wakes the room with simulated input, before a "screen on only after a touch" option is built. Only works when the task runs as the user, not as SYSTEM. |
 | `logDirectory` | `%ProgramData%\BenQPower` | Log folder (environment variables are expanded). |
 | `logMaxSizeKb` / `logKeepFiles` | `1024` / `5` | Rotation: `log.txt` → `log.1.txt` … `log.5.txt`. |
-| `updateEnabled` | `false` | Check for updates periodically and install them. See [Self-update](#self-update). |
+| `updateEnabled` | `true` | Check for updates daily and install them. Also on when the field is missing (configs from 0.1.x). Set `false` to opt out. See [Self-update](#self-update). |
 | `updateManifestUrl` | latest GitHub release of this repo | HTTPS URL of the signed `update.json`. `update.json.sig` must be next to it. |
 | `updateTimeOfDay` | `"22:30"` | Daily check at this local time (`HH:mm`, 24-hour), outside meeting hours. Empty = use the interval below. |
 | `updateCheckHours` | `24` | Hours between checks (1–720), only when `updateTimeOfDay` is empty. |
@@ -446,7 +446,9 @@ start the task again.
 
 The task user (e.g. `Skype`) must be able to write to the program folder. `--install` grants
 **only that user** Modify on the folder of `BenQPower.exe`, and only when `updateEnabled` is
-`true` in the config. Run `--install` again after turning updates on.
+`true` in the config. Run `--install` again after turning updates on. A task that runs as
+SYSTEM needs no extra rights. The setup wizard has a checkbox for automatic updates (on by
+default), and both the wizard and the USB-stick update keep the update settings.
 
 ### One-time setup (maintainer)
 
@@ -460,7 +462,8 @@ bin\BenQPower.exe --keygen C:\BenQPowerKeys
 3. Keep `benqpower-private.xml` offline and backed up (e.g. in a password manager).
    Never commit it; `.gitignore` excludes `*private*.xml`. If you lose it, you have to install
    a build with a new public key by hand on every room PC.
-4. Set `"updateEnabled": true` in `config.json` and run `--install` again (folder permissions).
+4. Updates are on by default (`updateEnabled`). For a room that was installed with
+   `updateEnabled: false`, set it to `true` and run `--install` again (folder permissions).
 
 ### Publishing a release (maintainer)
 
